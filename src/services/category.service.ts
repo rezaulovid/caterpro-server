@@ -17,12 +17,18 @@ export interface PublicCategory {
   image: string | null;
   icon: string | null;
   isActive: boolean;
+  /** Publicly listed packages in this category. */
   packageCount?: number;
+  /** Every package referencing this category (including hidden/archived). */
+  totalPackageCount?: number;
+  createdAt: Date | null;
+  updatedAt: Date | null;
 }
 
 function serializeCategory(
   doc: CategoryDocument,
-  packageCount?: number
+  packageCount?: number,
+  totalPackageCount?: number
 ): PublicCategory {
   return {
     id: doc._id.toHexString(),
@@ -33,6 +39,9 @@ function serializeCategory(
     icon: doc.icon ?? null,
     isActive: doc.isActive,
     ...(packageCount !== undefined ? { packageCount } : {}),
+    ...(totalPackageCount !== undefined ? { totalPackageCount } : {}),
+    createdAt: doc.createdAt ?? null,
+    updatedAt: doc.updatedAt ?? null,
   };
 }
 
@@ -48,25 +57,40 @@ export async function listCategories(
     .sort({ name: 1 })
     .toArray();
 
-  const counts = await packages()
-    .aggregate<{ _id: ObjectId; count: number }>([
-      {
-        $match: {
-          isVisible: true,
-          status: "published",
+  const [counts, totalCounts] = await Promise.all([
+    packages()
+      .aggregate<{ _id: ObjectId; count: number }>([
+        {
+          $match: {
+            isVisible: true,
+            status: "published",
+          },
         },
-      },
-      { $group: { _id: "$categoryId", count: { $sum: 1 } } },
-    ])
-    .toArray();
+        { $group: { _id: "$categoryId", count: { $sum: 1 } } },
+      ])
+      .toArray(),
+    packages()
+      .aggregate<{ _id: ObjectId; count: number }>([
+        { $group: { _id: "$categoryId", count: { $sum: 1 } } },
+      ])
+      .toArray(),
+  ]);
 
   const countMap = new Map(
     counts.map((entry) => [entry._id.toHexString(), entry.count])
   );
-
-  return docs.map((doc) =>
-    serializeCategory(doc, countMap.get(doc._id.toHexString()) ?? 0)
+  const totalCountMap = new Map(
+    totalCounts.map((entry) => [entry._id.toHexString(), entry.count])
   );
+
+  return docs.map((doc) => {
+    const id = doc._id.toHexString();
+    return serializeCategory(
+      doc,
+      countMap.get(id) ?? 0,
+      totalCountMap.get(id) ?? 0
+    );
+  });
 }
 
 export async function createCategory(
@@ -96,7 +120,7 @@ export async function createCategory(
   };
 
   await categories().insertOne(doc);
-  return serializeCategory(doc, 0);
+  return serializeCategory(doc, 0, 0);
 }
 
 export async function updateCategory(
@@ -149,13 +173,16 @@ export async function updateCategory(
     );
   }
 
-  const count = await packages().countDocuments({
-    categoryId,
-    isVisible: true,
-    status: "published",
-  });
+  const [count, totalCount] = await Promise.all([
+    packages().countDocuments({
+      categoryId,
+      isVisible: true,
+      status: "published",
+    }),
+    packages().countDocuments({ categoryId }),
+  ]);
 
-  return serializeCategory(updated, count);
+  return serializeCategory(updated, count, totalCount);
 }
 
 export async function deleteCategory(id: string): Promise<{ id: string }> {

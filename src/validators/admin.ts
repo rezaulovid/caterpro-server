@@ -1,6 +1,12 @@
 import { z } from "zod";
 import { paginationQuerySchema } from "./common.js";
 
+export const APPROVAL_STATUS_VALUES = [
+  "pending",
+  "approved",
+  "rejected",
+] as const;
+
 export const adminUserListQuerySchema = paginationQuerySchema.extend({
   search: z.string().trim().max(120).optional(),
   role: z.enum(["customer", "manager", "admin"]).optional(),
@@ -10,6 +16,10 @@ export const adminUserListQuerySchema = paginationQuerySchema.extend({
     .transform((value) => (value === undefined ? undefined : value === "true")),
 });
 
+export const managerListQuerySchema = adminUserListQuerySchema.extend({
+  approvalStatus: z.enum(APPROVAL_STATUS_VALUES).optional(),
+});
+
 export const changeRoleSchema = z.object({
   role: z.enum(["customer", "manager", "admin"]),
 });
@@ -17,6 +27,25 @@ export const changeRoleSchema = z.object({
 export const changeUserStatusSchema = z.object({
   isActive: z.boolean(),
 });
+
+export const managerApprovalSchema = z.object({
+  status: z.enum(APPROVAL_STATUS_VALUES),
+});
+
+export const managerApproveAliasSchema = z.object({
+  approved: z.boolean().optional().default(true),
+});
+
+export const packageVisibilitySchema = z.object({
+  isVisible: z.boolean(),
+  status: z.enum(["draft", "published", "archived"]).optional(),
+});
+
+export const analyticsRangeQuerySchema = z.object({
+  months: z.coerce.number().int().min(1).max(12).default(12),
+});
+
+export const notificationListQuerySchema = paginationQuerySchema;
 
 export const assistantChatSchema = z.object({
   messages: z

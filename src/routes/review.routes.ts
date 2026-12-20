@@ -14,9 +14,9 @@ import {
   listReviews,
   moderateReview,
 } from "../services/review.service.js";
+import { listReviewsQuerySchema } from "../validators/category.js";
 import {
   createReviewSchema,
-  listReviewsQuerySchema,
   updateReviewApprovalSchema,
 } from "../validators/booking.js";
 

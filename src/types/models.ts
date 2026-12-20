@@ -3,6 +3,13 @@ import type { ObjectId } from "mongodb";
 /** Platform roles. BetterAuth users default to `customer` until an admin approves otherwise. */
 export type Role = "customer" | "manager" | "admin";
 
+/**
+ * Approval state for catering manager accounts. Managers promoted through the
+ * admin users API start as `pending`; legacy manager records without the field
+ * are treated as already approved.
+ */
+export type ManagerApprovalStatus = "pending" | "approved" | "rejected";
+
 /** Lifecycle of a booking request / event. */
 export type BookingStatus =
   | "Pending"
@@ -44,6 +51,9 @@ export interface UserDocument {
   address?: string | null;
   isActive?: boolean;
   banned?: boolean;
+  /** Set when an account is promoted to `manager`; missing means approved. */
+  managerApprovalStatus?: ManagerApprovalStatus | string | null;
+  managerApprovedAt?: Date | null;
   createdAt?: Date;
   updatedAt?: Date;
 }
@@ -206,6 +216,17 @@ export interface AuditLogDocument {
   action: string;
   targetId: string;
   details: Record<string, unknown>;
+  createdAt: Date;
+}
+
+/** Public contact form inquiries, stored without sending email automatically. */
+export interface ContactInquiryDocument {
+  _id: ObjectId;
+  name: string;
+  email: string;
+  phone: string | null;
+  subject: string;
+  message: string;
   createdAt: Date;
 }
 

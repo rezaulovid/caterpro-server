@@ -10,6 +10,20 @@ const booleanFromString = z
     (value) => value === true || value === "true" || value === "1"
   );
 
+/** Treats blank env values (e.g. `GEMINI_API_KEY=` in `.env`) as unset. */
+const blankToUndefined = (value: unknown): unknown =>
+  typeof value === "string" && value.trim() === "" ? undefined : value;
+
+const optionalSecret = z.preprocess(
+  blankToUndefined,
+  z.string().min(1).optional()
+);
+
+const optionalUrl = z.preprocess(
+  blankToUndefined,
+  z.string().url().optional()
+);
+
 const envSchema = z.object({
   NODE_ENV: z
     .enum(["development", "test", "production"])
@@ -23,16 +37,18 @@ const envSchema = z.object({
   API_PUBLIC_URL: z.string().url().default("http://localhost:5000"),
 
   BETTER_AUTH_URL: z.string().url().default("http://localhost:3000"),
-  BETTER_AUTH_JWKS_URL: z.string().url().optional(),
-  BETTER_AUTH_JWT_ISSUER: z.string().min(1).optional(),
-  BETTER_AUTH_JWT_AUDIENCE: z.string().min(1).optional(),
+  BETTER_AUTH_JWKS_URL: optionalUrl,
+  BETTER_AUTH_JWT_ISSUER: optionalSecret,
+  BETTER_AUTH_JWT_AUDIENCE: optionalSecret,
 
-  GEMINI_API_KEY: z.string().min(1).optional(),
+  GEMINI_API_KEY: optionalSecret,
   GEMINI_MODEL: z.string().min(1).default("gemini-2.0-flash"),
 
-  SSLCOMMERZ_STORE_ID: z.string().min(1).optional(),
-  SSLCOMMERZ_STORE_PASSWORD: z.string().min(1).optional(),
+  SSLCOMMERZ_STORE_ID: optionalSecret,
+  SSLCOMMERZ_STORE_PASSWORD: optionalSecret,
   SSLCOMMERZ_IS_LIVE: booleanFromString,
+  /** Optional override for the gateway origin (sandbox/proxy/testing). */
+  SSLCOMMERZ_BASE_URL: optionalUrl,
   PAYMENT_CURRENCY: z.string().min(1).default("BDT"),
 
   CLIENT_PAYMENT_SUCCESS_URL: z
@@ -82,8 +98,11 @@ export const env = {
     jwksUrl:
       raw.BETTER_AUTH_JWKS_URL ??
       `${normaliseOrigin(raw.BETTER_AUTH_URL)}/api/auth/jwks`,
-    issuer: raw.BETTER_AUTH_JWT_ISSUER,
-    audience: raw.BETTER_AUTH_JWT_AUDIENCE,
+    // BetterAuth's JWT plugin defaults both claims to its BASE_URL.
+    issuer:
+      raw.BETTER_AUTH_JWT_ISSUER ?? normaliseOrigin(raw.BETTER_AUTH_URL),
+    audience:
+      raw.BETTER_AUTH_JWT_AUDIENCE ?? normaliseOrigin(raw.BETTER_AUTH_URL),
   },
 
   gemini: {
@@ -96,6 +115,9 @@ export const env = {
     storeId: raw.SSLCOMMERZ_STORE_ID,
     storePassword: raw.SSLCOMMERZ_STORE_PASSWORD,
     isLive: raw.SSLCOMMERZ_IS_LIVE,
+    gatewayBaseUrl: raw.SSLCOMMERZ_BASE_URL
+      ? normaliseOrigin(raw.SSLCOMMERZ_BASE_URL)
+      : undefined,
     currency: raw.PAYMENT_CURRENCY,
     configured: Boolean(
       raw.SSLCOMMERZ_STORE_ID && raw.SSLCOMMERZ_STORE_PASSWORD

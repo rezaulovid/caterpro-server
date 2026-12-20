@@ -1,5 +1,5 @@
 import { Router } from "express";
-import { asyncHandler, sendData, sendList } from "../lib/http.js";
+import { asyncHandler, sendData } from "../lib/http.js";
 import { param } from "../lib/request.js";
 import {
   authenticate,

@@ -13,10 +13,15 @@ import { buildPagination, getPagination } from "../lib/pagination.js";
 import { escapeRegex } from "../lib/text.js";
 import type {
   AuthUser,
+  ManagerApprovalStatus,
   ManagerProfileDocument,
   Role,
   UserDocument,
 } from "../types/models.js";
+import {
+  ROLE_STORAGE_VALUE,
+  ROLE_STORAGE_VALUES,
+} from "../lib/roles.js";
 import { listBookings, type PublicBooking } from "./booking.service.js";
 import { normalizeRole, userLookupFilter } from "./profile.service.js";
 import {
@@ -46,6 +51,8 @@ export interface ManagerStats {
 }
 
 export interface AdminManager extends AdminUser {
+  /** Legacy manager accounts without a stored value are treated as approved. */
+  approvalStatus: ManagerApprovalStatus;
   managerProfile: {
     businessName: string;
     description: string;
@@ -71,6 +78,25 @@ function serializeAdminUser(
     createdAt: doc.createdAt ?? null,
     updatedAt: doc.updatedAt ?? null,
   };
+}
+
+/** Normalises stored approval values; missing/unknown values mean approved. */
+export function normalizeManagerApproval(value: unknown): ManagerApprovalStatus {
+  return value === "pending" || value === "rejected" ? value : "approved";
+}
+
+function approvalFilter(status: ManagerApprovalStatus): Filter<UserDocument> {
+  if (status === "approved") {
+    return {
+      $or: [
+        { managerApprovalStatus: "approved" },
+        { managerApprovalStatus: { $exists: false } },
+        { managerApprovalStatus: null },
+      ],
+    };
+  }
+
+  return { managerApprovalStatus: status };
 }
 
 function serializeManagerProfile(profile: ManagerProfileDocument | null) {
@@ -101,10 +127,13 @@ function buildUserFilter(query: {
 
   if (query.role === "customer") {
     conditions.push({
-      $or: [{ role: "customer" }, { role: { $exists: false } }, { role: null }],
+      $or: [
+        { role: { $in: [...ROLE_STORAGE_VALUES.customer] } },
+        { role: { $exists: false } },
+      ],
     });
   } else if (query.role) {
-    conditions.push({ role: query.role });
+    conditions.push({ role: { $in: [...ROLE_STORAGE_VALUES[query.role]] } });
   }
 
   if (query.isActive === true) {
@@ -175,6 +204,26 @@ async function ensureManagerProfile(
   );
 }
 
+/** Refuses to remove the final active administrator from the platform. */
+async function assertNotLastActiveAdmin(
+  target: UserDocument & { _id: ObjectId }
+): Promise<void> {
+  if (normalizeRole(target.role) !== "admin") return;
+
+  const remainingAdmins = await users().countDocuments({
+    _id: { $ne: target._id },
+    role: { $in: [...ROLE_STORAGE_VALUES.admin] },
+    isActive: { $ne: false },
+    banned: { $ne: true },
+  });
+
+  if (remainingAdmins === 0) {
+    throw ApiError.badRequest(
+      "CaterPro needs at least one active administrator. Add another admin before removing this account's access."
+    );
+  }
+}
+
 export async function changeUserRole(
   admin: AuthUser,
   targetId: string,
@@ -194,10 +243,23 @@ export async function changeUserRole(
     return serializeAdminUser(target);
   }
 
-  await users().updateOne(
-    { _id: target._id },
-    { $set: { role, updatedAt: new Date() } }
-  );
+  if (previousRole === "admin" && role !== "admin") {
+    await assertNotLastActiveAdmin(target);
+  }
+
+  const now = new Date();
+  const set: Partial<UserDocument> = {
+    role: ROLE_STORAGE_VALUE[role],
+    updatedAt: now,
+  };
+
+  // Promotions into a manager account begin as pending admin approval.
+  if (role === "manager" && previousRole !== "manager") {
+    set.managerApprovalStatus = "pending";
+    set.managerApprovedAt = null;
+  }
+
+  await users().updateOne({ _id: target._id }, { $set: set });
 
   if (role === "manager") {
     await ensureManagerProfile(target);
@@ -216,7 +278,7 @@ export async function changeUserRole(
     title: "Your account role was updated",
     message:
       role === "manager"
-        ? "You are now a Catering Manager on CaterPro. Complete your business profile and start publishing packages."
+        ? "You are now a Catering Manager on CaterPro. Complete your business profile and start publishing packages while an administrator reviews your account."
         : role === "admin"
           ? "You have been granted Admin access on CaterPro."
           : "Your account role was changed to Customer.",
@@ -239,6 +301,10 @@ export async function setUserActive(
     throw ApiError.badRequest("You cannot deactivate your own account.");
   }
 
+  if (!isActive && normalizeRole(target.role) === "admin") {
+    await assertNotLastActiveAdmin(target);
+  }
+
   await users().updateOne(
     { _id: target._id },
     { $set: { isActive, updatedAt: new Date() } }
@@ -251,6 +317,72 @@ export async function setUserActive(
   });
 
   return serializeAdminUser({ ...target, isActive });
+}
+
+export async function setManagerApproval(
+  admin: AuthUser,
+  targetId: string,
+  status: ManagerApprovalStatus
+): Promise<AdminManager> {
+  const target = await users().findOne(userLookupFilter(targetId));
+  if (!target || normalizeRole(target.role) !== "manager") {
+    throw ApiError.notFound("Catering manager not found.");
+  }
+
+  const targetUserId = target._id.toHexString();
+  const now = new Date();
+
+  await users().updateOne(
+    { _id: target._id },
+    {
+      $set: {
+        managerApprovalStatus: status,
+        managerApprovedAt: status === "approved" ? now : null,
+        updatedAt: now,
+      },
+    }
+  );
+
+  await recordAudit({
+    actorId: admin.id,
+    action: `manager.${status}`,
+    targetId: targetUserId,
+  });
+
+  await notifyUser({
+    userId: targetUserId,
+    type: "account_approval",
+    title:
+      status === "approved"
+        ? "Your catering manager account is approved"
+        : status === "rejected"
+          ? "Your catering manager application was not approved"
+          : "Your catering manager account is awaiting approval",
+    message:
+      status === "approved"
+        ? "An administrator approved your Catering Manager account. Your published packages can now reach customers."
+        : status === "rejected"
+          ? "An administrator did not approve your Catering Manager account. Contact support if you believe this was a mistake."
+          : "An administrator moved your Catering Manager account back to pending review.",
+  });
+
+  const [profile, statsMap] = await Promise.all([
+    managerProfiles().findOne({ userId: targetUserId }),
+    loadManagerStats([targetUserId]),
+  ]);
+
+  return {
+    ...serializeAdminUser(target),
+    approvalStatus: status,
+    managerProfile: serializeManagerProfile(profile),
+    stats: statsMap.get(targetUserId) ?? {
+      totalPackages: 0,
+      totalBookings: 0,
+      completedEvents: 0,
+      awaitingPayment: 0,
+      revenue: 0,
+    },
+  };
 }
 
 async function loadManagerStats(
@@ -346,12 +478,18 @@ export async function listManagers(query: {
   limit: number;
   search?: string;
   isActive?: boolean;
+  approvalStatus?: ManagerApprovalStatus;
 }): Promise<{
   data: AdminManager[];
   pagination: { page: number; limit: number; total: number; totalPages: number };
 }> {
   const { page, limit, skip } = getPagination(query.page, query.limit);
-  const filter = buildUserFilter({ ...query, role: "manager" });
+  const filter = buildUserFilter({
+    search: query.search,
+    isActive: query.isActive,
+    role: "manager",
+    base: query.approvalStatus ? approvalFilter(query.approvalStatus) : undefined,
+  });
 
   const [total, docs] = await Promise.all([
     users().countDocuments(filter),
@@ -377,6 +515,7 @@ export async function listManagers(query: {
     const id = doc._id.toHexString();
     return {
       ...serializeAdminUser(doc),
+      approvalStatus: normalizeManagerApproval(doc.managerApprovalStatus),
       managerProfile: serializeManagerProfile(profileMap.get(id) ?? null),
       stats: statsMap.get(id) ?? {
         totalPackages: 0,
@@ -420,6 +559,7 @@ export async function getManagerDetail(
 
   return {
     ...serializeAdminUser(doc),
+    approvalStatus: normalizeManagerApproval(doc.managerApprovalStatus),
     managerProfile: serializeManagerProfile(profile),
     stats: statsMap.get(id) ?? {
       totalPackages: 0,

@@ -93,6 +93,10 @@ export async function ensureIndexes(): Promise<void> {
       { key: { actorId: 1 }, name: "audit_actor" },
       { key: { targetId: 1 }, name: "audit_target" },
     ]),
+
+    db.collection("contactInquiries").createIndexes([
+      { key: { createdAt: -1 }, name: "contact_inquiry_created_at" },
+    ]),
   ]);
 
   console.info("[db] Indexes ensured");

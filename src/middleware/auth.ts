@@ -4,12 +4,8 @@ import type { RequestHandler } from "express";
 import { users } from "../db/collections.js";
 import { ApiError, asyncHandler } from "../lib/http.js";
 import { verifyAuthToken } from "../lib/jwt.js";
+import { normalizeRole } from "../lib/roles.js";
 import type { AuthUser, Role, UserDocument } from "../types/models.js";
-
-function normalizeRole(value: unknown): Role {
-  if (value === "admin" || value === "manager") return value;
-  return "customer";
-}
 
 function readBearerToken(header: string | undefined): string | null {
   if (!header) return null;

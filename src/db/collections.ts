@@ -4,6 +4,7 @@ import type {
   AuditLogDocument,
   BookingDocument,
   CategoryDocument,
+  ContactInquiryDocument,
   ManagerProfileDocument,
   NotificationDocument,
   PackageDocument,
@@ -44,3 +45,6 @@ export const notifications = (): Collection<NotificationDocument> =>
 
 export const auditLogs = (): Collection<AuditLogDocument> =>
   getDb().collection<AuditLogDocument>("auditLogs");
+
+export const contactInquiries = (): Collection<ContactInquiryDocument> =>
+  getDb().collection<ContactInquiryDocument>("contactInquiries");

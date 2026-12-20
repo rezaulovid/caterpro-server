@@ -9,6 +9,7 @@ import {
 import { ApiError } from "../lib/http.js";
 import { generateMenuItemId, toObjectId } from "../lib/ids.js";
 import { buildPagination, getPagination } from "../lib/pagination.js";
+import { ROLE_STORAGE_VALUES } from "../lib/roles.js";
 import { escapeRegex, toSlug } from "../lib/text.js";
 import { getInactiveManagerIds, loadUsersByIds } from "../lib/user-lookup.js";
 import type {
@@ -164,6 +165,10 @@ export async function listPackages(
       }
       filter.managerId = { $nin: inactiveManagers };
     }
+  } else {
+    if (query.visibility === "visible") filter.isVisible = true;
+    if (query.visibility === "hidden") filter.isVisible = false;
+    if (query.status) filter.status = query.status;
   }
 
   if (query.managerId) {
@@ -528,7 +533,7 @@ export async function getAssistantPackageContext(limit = 40): Promise<
 export function managerExists(managerId: string): Promise<boolean> {
   return users()
     .countDocuments({
-      role: "manager",
+      role: { $in: [...ROLE_STORAGE_VALUES.manager] },
       isActive: { $ne: false },
       banned: { $ne: true },
       $or: [

@@ -1,3 +1,4 @@
+import { ObjectId } from "mongodb";
 import { auditLogs } from "../db/collections.js";
 
 export async function recordAudit(input: {
@@ -8,6 +9,7 @@ export async function recordAudit(input: {
 }): Promise<void> {
   try {
     await auditLogs().insertOne({
+      _id: new ObjectId(),
       actorId: input.actorId,
       action: input.action,
       targetId: input.targetId,

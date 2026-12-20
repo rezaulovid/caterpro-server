@@ -1,4 +1,5 @@
-import type { ObjectId } from "mongodb";
+import { ObjectId } from "mongodb";
+import type { ObjectId as ObjectIdType } from "mongodb";
 import { notifications } from "../db/collections.js";
 
 export async function notifyUser(input: {
@@ -6,10 +7,11 @@ export async function notifyUser(input: {
   type: string;
   title: string;
   message: string;
-  bookingId?: ObjectId | null;
+  bookingId?: ObjectIdType | null;
 }): Promise<void> {
   try {
     await notifications().insertOne({
+      _id: new ObjectId(),
       userId: input.userId,
       type: input.type,
       title: input.title,

@@ -45,10 +45,7 @@ export const listBookingsQuerySchema = paginationQuerySchema.extend({
   customerId: z.string().trim().max(64).optional(),
   eventDateFrom: z.coerce.date().optional(),
   eventDateTo: z.coerce.date().optional(),
-  awaitingPayment: z
-    .enum(["true", "false"])
-    .optional()
-    .transform((value) => value === "true"),
+  awaitingPayment: z.enum(["true", "false"]).optional(),
   sort: z.enum(["newest", "oldest", "event-date"]).default("newest"),
 });
 

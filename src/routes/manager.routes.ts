@@ -1,15 +1,9 @@
 import { Router } from "express";
 import { z } from "zod";
 import { asyncHandler, sendData, sendList } from "../lib/http.js";
-import { param } from "../lib/request.js";
-import {
-  authenticate,
-  optionalAuthenticate,
-  requireRole,
-  currentUser,
-} from "../middleware/auth.js";
+import { authenticate, currentUser, requireRole } from "../middleware/auth.js";
 import { parseInput } from "../middleware/validate.js";
-import { listReviews, listManagerReviews } from "../services/review.service.js";
+import { listManagerReviews } from "../services/review.service.js";
 import { listManagerPackages } from "../services/package.service.js";
 import { paginationQuerySchema } from "../validators/common.js";
 

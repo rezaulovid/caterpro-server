@@ -53,7 +53,7 @@ export function createApp(): express.Express {
   app.use(express.json({ limit: "1mb" }));
   app.use(express.urlencoded({ extended: false, limit: "1mb" }));
 
-  if (!env.isProduction) {
+  if (!env.isProduction && env.nodeEnv !== "test") {
     app.use(morgan("dev"));
   }
 
@@ -80,11 +80,8 @@ export function createApp(): express.Express {
   app.get("/", (_req, res) => {
     res.json({
       success: true,
-      data: {
-        name: "CaterPro API",
-        version: "0.1.0",
-        health: "/api/health",
-      },
+      message: "CaterPro API is running!",
+      status: "healthy",
     });
   });
 

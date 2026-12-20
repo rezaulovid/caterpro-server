@@ -41,6 +41,8 @@ export interface InitiatePaymentResult {
 }
 
 function gatewayBaseUrl(): string {
+  if (env.payment.gatewayBaseUrl) return env.payment.gatewayBaseUrl;
+
   return env.payment.isLive
     ? "https://securepay.sslcommerz.com"
     : "https://sandbox.sslcommerz.com";
@@ -279,7 +281,7 @@ async function markTransactionPaid(
     );
 
     if (!updated) {
-      return { paid: transaction.status === "Paid", duplicate: false };
+      return { paid: false, duplicate: false };
     }
   } catch (error) {
     // The partial unique index on (bookingId, status: "Paid") is the final
@@ -319,12 +321,6 @@ export async function initiatePayment(
   customer: AuthUser,
   bookingIdInput: string
 ): Promise<InitiatePaymentResult> {
-  if (!env.payment.configured) {
-    throw ApiError.unavailable(
-      "Online payments are not configured on this server yet."
-    );
-  }
-
   const bookingId = toObjectId(bookingIdInput, "booking id");
   const booking = await bookings().findOne({
     _id: bookingId,
@@ -349,6 +345,12 @@ export async function initiatePayment(
   });
   if (paidTransaction) {
     throw ApiError.conflict("This booking has already been paid.");
+  }
+
+  if (!env.payment.configured) {
+    throw ApiError.unavailable(
+      "Online payments are not configured on this server yet."
+    );
   }
 
   const account = await users().findOne({

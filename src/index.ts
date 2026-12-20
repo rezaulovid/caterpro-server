@@ -4,12 +4,18 @@ import { ensureIndexes } from "./db/indexes.js";
 import { closeDatabase, connectToDatabase } from "./db/mongo.js";
 
 async function main(): Promise<void> {
-  await connectToDatabase();
+  try {
+    await connectToDatabase();
+  } catch (error) {
+    console.error("[db] MongoDB connection failed:", error);
+    throw error;
+  }
   await ensureIndexes();
 
   const app = createApp();
 
   const server = app.listen(env.port, () => {
+    console.info(`CaterPro backend server running on port ${env.port}`);
     console.info(
       `[api] CaterPro API listening on http://localhost:${env.port} (${env.nodeEnv})`
     );

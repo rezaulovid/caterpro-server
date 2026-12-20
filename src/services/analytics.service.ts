@@ -1,11 +1,14 @@
 import type { Filter } from "mongodb";
 import { bookings, packages, transactions, users } from "../db/collections.js";
+import { normalizeRole, ROLE_STORAGE_VALUES } from "../lib/roles.js";
 import type {
   AuthUser,
   BookingDocument,
   TransactionDocument,
+  UserDocument,
 } from "../types/models.js";
 import { listBookings, type PublicBooking } from "./booking.service.js";
+import { listManagers, type AdminManager } from "./admin.service.js";
 
 interface BookingSummaryRow {
   _id: null;
@@ -129,8 +132,12 @@ async function getAwaitingPayment(
 
   return {
     count: row?.count ?? 0,
-    amount: Math.round((row?.amount ?? 0) * 100) / 100,
+    amount: round2(row?.amount ?? 0),
   };
+}
+
+function round2(value: number): number {
+  return Math.round(value * 100) / 100;
 }
 
 interface PaidStatsRow {
@@ -156,9 +163,39 @@ async function getPaidTransactionStats(
     .toArray();
 
   return {
-    revenue: Math.round((row?.revenue ?? 0) * 100) / 100,
+    revenue: round2(row?.revenue ?? 0),
     transactions: row?.transactions ?? 0,
   };
+}
+
+function clampMonths(months: number, max = 24): number {
+  const value = Number.isFinite(months) ? Math.trunc(months) : 12;
+  return Math.min(Math.max(value, 1), max);
+}
+
+/** UTC month keys (oldest first) and the first instant of the window. */
+function monthWindow(months: number): {
+  safeMonths: number;
+  start: Date;
+  keys: string[];
+} {
+  const safeMonths = clampMonths(months);
+  const now = new Date();
+  const start = new Date(
+    Date.UTC(now.getUTCFullYear(), now.getUTCMonth() - (safeMonths - 1), 1)
+  );
+  const keys: string[] = [];
+
+  for (let index = 0; index < safeMonths; index += 1) {
+    const date = new Date(
+      Date.UTC(start.getUTCFullYear(), start.getUTCMonth() + index, 1)
+    );
+    keys.push(
+      `${date.getUTCFullYear()}-${String(date.getUTCMonth() + 1).padStart(2, "0")}`
+    );
+  }
+
+  return { safeMonths, start, keys };
 }
 
 interface MonthlyRevenueRow {
@@ -178,11 +215,7 @@ export async function getMonthlyRevenue(
   match: Filter<TransactionDocument>,
   months = 12
 ): Promise<MonthlyRevenuePoint[]> {
-  const safeMonths = Math.min(Math.max(Math.trunc(months), 1), 24);
-  const now = new Date();
-  const start = new Date(
-    Date.UTC(now.getUTCFullYear(), now.getUTCMonth() - (safeMonths - 1), 1)
-  );
+  const { start, keys } = monthWindow(months);
 
   const rows = await transactions()
     .aggregate<MonthlyRevenueRow>([
@@ -210,22 +243,216 @@ export async function getMonthlyRevenue(
     .toArray();
 
   const rowMap = new Map(rows.map((row) => [row._id, row]));
-  const points: MonthlyRevenuePoint[] = [];
 
-  for (let index = 0; index < safeMonths; index += 1) {
-    const date = new Date(
-      Date.UTC(start.getUTCFullYear(), start.getUTCMonth() + index, 1)
-    );
-    const month = `${date.getUTCFullYear()}-${String(date.getUTCMonth() + 1).padStart(2, "0")}`;
+  return keys.map((month) => {
     const row = rowMap.get(month);
-    points.push({
+    return {
       month,
-      revenue: Math.round((row?.revenue ?? 0) * 100) / 100,
+      revenue: round2(row?.revenue ?? 0),
       transactions: row?.transactions ?? 0,
-    });
-  }
+    };
+  });
+}
 
-  return points;
+interface CountRow {
+  _id: string;
+  count: number;
+}
+
+export interface MonthlyCountPoint {
+  month: string;
+  count: number;
+}
+
+function bucketMonthlyCounts(
+  keys: readonly string[],
+  rows: readonly CountRow[]
+): MonthlyCountPoint[] {
+  const rowMap = new Map(rows.map((row) => [row._id, row.count]));
+  return keys.map((month) => ({ month, count: rowMap.get(month) ?? 0 }));
+}
+
+/** New bookings created per month. */
+export async function getMonthlyBookings(
+  match: Filter<BookingDocument>,
+  months = 12
+): Promise<MonthlyCountPoint[]> {
+  const { keys, start } = monthWindow(months);
+
+  const rows = await bookings()
+    .aggregate<CountRow>([
+      { $match: { ...match, createdAt: { $gte: start } } },
+      {
+        $group: {
+          _id: { $dateToString: { format: "%Y-%m", date: "$createdAt" } },
+          count: { $sum: 1 },
+        },
+      },
+    ])
+    .toArray();
+
+  return bucketMonthlyCounts(keys, rows);
+}
+
+async function getMonthlyNewUsers(
+  role: "customer" | "manager",
+  months = 12
+): Promise<MonthlyCountPoint[]> {
+  const { keys, start } = monthWindow(months);
+
+  const roleMatch: Filter<UserDocument> =
+    role === "customer"
+      ? {
+          $or: [
+            { role: { $in: [...ROLE_STORAGE_VALUES.customer] } },
+            { role: { $exists: false } },
+          ],
+        }
+      : { role: { $in: [...ROLE_STORAGE_VALUES[role]] } };
+
+  const rows = await users()
+    .aggregate<CountRow>([
+      { $match: { $and: [roleMatch, { createdAt: { $gte: start } }] } },
+      {
+        $group: {
+          _id: { $dateToString: { format: "%Y-%m", date: "$createdAt" } },
+          count: { $sum: 1 },
+        },
+      },
+    ])
+    .toArray();
+
+  return bucketMonthlyCounts(keys, rows);
+}
+
+async function getMonthlyNewPackages(
+  months = 12
+): Promise<MonthlyCountPoint[]> {
+  const { keys, start } = monthWindow(months);
+
+  const rows = await packages()
+    .aggregate<CountRow>([
+      { $match: { status: { $ne: "archived" }, createdAt: { $gte: start } } },
+      {
+        $group: {
+          _id: { $dateToString: { format: "%Y-%m", date: "$createdAt" } },
+          count: { $sum: 1 },
+        },
+      },
+    ])
+    .toArray();
+
+  return bucketMonthlyCounts(keys, rows);
+}
+
+/**
+ * Completed events grouped by the moment they entered the `Completed` state.
+ * Legacy documents without status history fall back to `updatedAt`/`createdAt`.
+ */
+async function getMonthlyCompletedEvents(
+  match: Filter<BookingDocument>,
+  months = 12
+): Promise<MonthlyCountPoint[]> {
+  const { keys, start } = monthWindow(months);
+
+  const rows = await bookings()
+    .aggregate<CountRow>([
+      { $match: { ...match, status: "Completed" } },
+      {
+        $addFields: {
+          completedAt: {
+            $let: {
+              vars: {
+                completed: {
+                  $filter: {
+                    input: { $ifNull: ["$statusHistory", []] },
+                    as: "entry",
+                    cond: { $eq: ["$$entry.status", "Completed"] },
+                  },
+                },
+              },
+              in: {
+                $ifNull: [
+                  { $arrayElemAt: ["$$completed.changedAt", -1] },
+                  { $ifNull: ["$updatedAt", "$createdAt"] },
+                ],
+              },
+            },
+          },
+        },
+      },
+      { $match: { completedAt: { $gte: start } } },
+      {
+        $group: {
+          _id: { $dateToString: { format: "%Y-%m", date: "$completedAt" } },
+          count: { $sum: 1 },
+        },
+      },
+    ])
+    .toArray();
+
+  return bucketMonthlyCounts(keys, rows);
+}
+
+export interface RevenueComparisonPoint {
+  month: string;
+  current: number;
+  previous: number;
+}
+
+export interface MetricTrend {
+  current: number;
+  previous: number;
+  /** `null` when there is no previous-period baseline to compare against. */
+  changePercent: number | null;
+}
+
+export function percentChange(
+  current: number,
+  previous: number
+): number | null {
+  if (previous === 0) return current === 0 ? 0 : null;
+  return Math.round(((current - previous) / previous) * 1000) / 10;
+}
+
+function trendFromSeries(values: readonly number[]): MetricTrend {
+  const current = values[values.length - 1] ?? 0;
+  const previous = values.length > 1 ? (values[values.length - 2] ?? 0) : 0;
+  return { current, previous, changePercent: percentChange(current, previous) };
+}
+
+async function getRevenueComparison(
+  match: Filter<TransactionDocument>,
+  months: number
+): Promise<{
+  current: MonthlyRevenuePoint[];
+  comparison: RevenueComparisonPoint[];
+  currentTotal: number;
+  previousTotal: number;
+}> {
+  const safeMonths = clampMonths(months, 12);
+  const doubled = await getMonthlyRevenue(match, safeMonths * 2);
+  const previousPoints = doubled.slice(0, safeMonths);
+  const currentPoints = doubled.slice(safeMonths);
+
+  const comparison: RevenueComparisonPoint[] = currentPoints.map(
+    (point, index) => ({
+      month: point.month,
+      current: point.revenue,
+      previous: previousPoints[index]?.revenue ?? 0,
+    })
+  );
+
+  return {
+    current: currentPoints,
+    comparison,
+    currentTotal: round2(
+      currentPoints.reduce((sum, point) => sum + point.revenue, 0)
+    ),
+    previousTotal: round2(
+      previousPoints.reduce((sum, point) => sum + point.revenue, 0)
+    ),
+  };
 }
 
 interface StatusDistributionRow {
@@ -254,6 +481,8 @@ export async function getStatusDistribution(
 
 interface PopularPackageRow {
   _id: { packageId: string; name: string };
+  image: string | null;
+  category: string | null;
   bookings: number;
   revenue: number;
 }
@@ -261,6 +490,8 @@ interface PopularPackageRow {
 export interface PopularPackage {
   packageId: string;
   name: string;
+  image: string | null;
+  category: string;
   bookings: number;
   revenue: number;
 }
@@ -278,6 +509,8 @@ export async function getPopularPackages(
             packageId: "$packageSnapshot.packageId",
             name: "$packageSnapshot.name",
           },
+          image: { $first: "$packageSnapshot.image" },
+          category: { $first: "$packageSnapshot.categoryName" },
           bookings: { $sum: 1 },
           revenue: {
             $sum: {
@@ -294,8 +527,10 @@ export async function getPopularPackages(
   return rows.map((row) => ({
     packageId: row._id.packageId,
     name: row._id.name,
+    image: row.image ?? null,
+    category: row.category ?? "",
     bookings: row.bookings,
-    revenue: Math.round(row.revenue * 100) / 100,
+    revenue: round2(row.revenue),
   }));
 }
 
@@ -318,10 +553,12 @@ export interface ManagerBookingsStat {
 }
 
 export async function getBookingsPerManager(
-  limit = 10
+  limit = 10,
+  match: Filter<BookingDocument> = {}
 ): Promise<ManagerBookingsStat[]> {
   const rows = await bookings()
     .aggregate<ManagerBookingsRow>([
+      { $match: match },
       {
         $group: {
           _id: "$managerId",
@@ -362,8 +599,81 @@ export async function getBookingsPerManager(
     totalBookings: row.totalBookings,
     confirmedBookings: row.confirmedBookings,
     completedEvents: row.completedEvents,
-    revenue: Math.round(row.revenue * 100) / 100,
+    revenue: round2(row.revenue),
   }));
+}
+
+interface TransactionStatusRow {
+  _id: string;
+  count: number;
+  amount: number;
+}
+
+export interface TransactionStatusSummary {
+  count: number;
+  amount: number;
+}
+
+export interface TransactionSummary {
+  totalTransactions: number;
+  revenueReceived: number;
+  successfulTransactions: number;
+  successful: TransactionStatusSummary;
+  pending: TransactionStatusSummary;
+  failed: TransactionStatusSummary;
+  refunded: TransactionStatusSummary;
+}
+
+export interface AdminTransactionSummary extends TransactionSummary {
+  awaitingPayment: AwaitingPaymentSummary;
+}
+
+function summarizeTransactionRows(
+  rows: readonly TransactionStatusRow[]
+): TransactionSummary {
+  const pick = (status: string): TransactionStatusSummary => {
+    const row = rows.find((entry) => entry._id === status);
+    return { count: row?.count ?? 0, amount: round2(row?.amount ?? 0) };
+  };
+
+  const successful = pick("Paid");
+
+  return {
+    totalTransactions: rows.reduce((sum, row) => sum + row.count, 0),
+    revenueReceived: successful.amount,
+    successfulTransactions: successful.count,
+    successful,
+    pending: pick("Pending"),
+    failed: pick("Failed"),
+    refunded: pick("Refunded"),
+  };
+}
+
+async function loadTransactionStatusRows(): Promise<TransactionStatusRow[]> {
+  return transactions()
+    .aggregate<TransactionStatusRow>([
+      {
+        $group: {
+          _id: "$status",
+          count: { $sum: 1 },
+          amount: { $sum: "$amount" },
+        },
+      },
+    ])
+    .toArray();
+}
+
+/** Transaction counts/amounts by status plus completed bookings awaiting payment. */
+export async function getAdminTransactionSummary(): Promise<AdminTransactionSummary> {
+  const [rows, awaitingPayment] = await Promise.all([
+    loadTransactionStatusRows(),
+    getAwaitingPayment({}),
+  ]);
+
+  return {
+    ...summarizeTransactionRows(rows),
+    awaitingPayment,
+  };
 }
 
 export interface CustomerOverview {
@@ -456,6 +766,24 @@ export async function getManagerOverview(
   };
 }
 
+export interface MetricTrends {
+  customers: MetricTrend;
+  managers: MetricTrend;
+  packages: MetricTrend;
+  bookings: MetricTrend;
+  completedEvents: MetricTrend;
+  revenue: MetricTrend;
+}
+
+export interface MetricSparklines {
+  customers: number[];
+  managers: number[];
+  packages: number[];
+  bookings: number[];
+  completedEvents: number[];
+  revenue: number[];
+}
+
 export interface AdminOverview {
   totalCustomers: number;
   totalManagers: number;
@@ -466,66 +794,267 @@ export interface AdminOverview {
   totalRevenueReceived: number;
   successfulTransactions: number;
   awaitingPayment: AwaitingPaymentSummary;
+  pendingApprovals: number;
+  currentPeriodRevenue: number;
+  previousPeriodRevenue: number;
+  transactions: TransactionSummary;
   monthlyRevenue: MonthlyRevenuePoint[];
+  revenueComparison: RevenueComparisonPoint[];
   statusDistribution: StatusDistributionPoint[];
   popularPackages: PopularPackage[];
   bookingsPerManager: ManagerBookingsStat[];
   recentBookings: PublicBooking[];
+  recentManagers: AdminManager[];
+  monthlyBookings: MonthlyCountPoint[];
+  trends: MetricTrends;
+  sparklines: MetricSparklines;
 }
 
-export async function getAdminOverview(
-  admin: AuthUser
-): Promise<AdminOverview> {
-  const [roleRows, bookingSummary, totalPackages, paidStats, awaitingPayment] =
-    await Promise.all([
-      users()
-        .aggregate<{ _id: string | null; count: number }>([
-          {
-            $group: {
-              _id: { $ifNull: ["$role", "customer"] },
-              count: { $sum: 1 },
-            },
-          },
-        ])
-        .toArray(),
-      getBookingSummary({}),
-      packages().countDocuments({ status: { $ne: "archived" } }),
-      getPaidTransactionStats({}),
-      getAwaitingPayment({}),
-    ]);
+export interface AdminAnalytics {
+  months: number;
+  generatedAt: Date;
+  totalCustomers: number;
+  totalManagers: number;
+  totalAdmins: number;
+  totalPackages: number;
+  totalBookings: number;
+  completedEvents: number;
+  totalRevenueReceived: number;
+  successfulTransactions: number;
+  pendingTransactions: number;
+  failedTransactions: number;
+  refundedTransactions: number;
+  transactions: TransactionSummary;
+  awaitingPayment: AwaitingPaymentSummary;
+  awaitingPaymentBookings: PublicBooking[];
+  currentPeriodRevenue: number;
+  previousPeriodRevenue: number;
+  monthlyRevenue: MonthlyRevenuePoint[];
+  revenueComparison: RevenueComparisonPoint[];
+  statusDistribution: StatusDistributionPoint[];
+  popularPackages: PopularPackage[];
+  bookingsPerManager: ManagerBookingsStat[];
+  monthlyBookings: MonthlyCountPoint[];
+  monthlyNewCustomers: MonthlyCountPoint[];
+  monthlyNewManagers: MonthlyCountPoint[];
+  monthlyNewPackages: MonthlyCountPoint[];
+  monthlyCompletedEvents: MonthlyCountPoint[];
+  trends: MetricTrends;
+  sparklines: MetricSparklines;
+}
 
-  const roleCounts = new Map(
-    roleRows.map((row) => [row._id ?? "customer", row.count])
-  );
+interface AdminMetrics {
+  safeMonths: number;
+  roleCounts: Map<string, number>;
+  bookingSummary: BookingSummary;
+  totalPackages: number;
+  paidStats: { revenue: number; transactions: number };
+  awaitingPayment: AwaitingPaymentSummary;
+  pendingApprovals: number;
+  transactionRows: TransactionStatusRow[];
+  revenue: {
+    current: MonthlyRevenuePoint[];
+    comparison: RevenueComparisonPoint[];
+    currentTotal: number;
+    previousTotal: number;
+  };
+  statusDistribution: StatusDistributionPoint[];
+  popularPackages: PopularPackage[];
+  bookingsPerManager: ManagerBookingsStat[];
+  recentBookings: PublicBooking[];
+  recentManagers: AdminManager[];
+  monthlyBookings: MonthlyCountPoint[];
+  monthlyNewCustomers: MonthlyCountPoint[];
+  monthlyNewManagers: MonthlyCountPoint[];
+  monthlyNewPackages: MonthlyCountPoint[];
+  monthlyCompletedEvents: MonthlyCountPoint[];
+  trends: MetricTrends;
+  sparklines: MetricSparklines;
+}
+
+async function buildAdminMetrics(
+  admin: AuthUser,
+  months: number
+): Promise<AdminMetrics> {
+  const safeMonths = clampMonths(months, 12);
 
   const [
-    monthlyRevenue,
+    roleRows,
+    bookingSummary,
+    totalPackages,
+    paidStats,
+    awaitingPayment,
+    pendingApprovals,
+    transactionRows,
+    revenue,
     statusDistribution,
     popularPackages,
     bookingsPerManager,
     recent,
+    recentManagersResult,
+    monthlyBookings,
+    monthlyNewCustomers,
+    monthlyNewManagers,
+    monthlyNewPackages,
+    monthlyCompletedEvents,
   ] = await Promise.all([
-    getMonthlyRevenue({}, 12),
+    users()
+      .aggregate<{ _id: string | null; count: number }>([
+        {
+          $group: {
+            _id: { $ifNull: ["$role", "customer"] },
+            count: { $sum: 1 },
+          },
+        },
+      ])
+      .toArray(),
+    getBookingSummary({}),
+    packages().countDocuments({ status: { $ne: "archived" } }),
+    getPaidTransactionStats({}),
+    getAwaitingPayment({}),
+    users().countDocuments({
+      role: { $in: [...ROLE_STORAGE_VALUES.manager] },
+      managerApprovalStatus: "pending",
+    }),
+    loadTransactionStatusRows(),
+    getRevenueComparison({}, safeMonths),
     getStatusDistribution({}),
     getPopularPackages({}, 5),
     getBookingsPerManager(5),
     listBookings(admin, { page: 1, limit: 5, sort: "newest" }),
+    listManagers({ page: 1, limit: 5 }),
+    getMonthlyBookings({}, safeMonths),
+    getMonthlyNewUsers("customer", safeMonths),
+    getMonthlyNewUsers("manager", safeMonths),
+    getMonthlyNewPackages(safeMonths),
+    getMonthlyCompletedEvents({}, safeMonths),
   ]);
 
+  const roleCounts = new Map<string, number>();
+  for (const row of roleRows) {
+    const role = normalizeRole(row._id);
+    roleCounts.set(role, (roleCounts.get(role) ?? 0) + row.count);
+  }
+
+  const sparklines: MetricSparklines = {
+    customers: monthlyNewCustomers.map((point) => point.count),
+    managers: monthlyNewManagers.map((point) => point.count),
+    packages: monthlyNewPackages.map((point) => point.count),
+    bookings: monthlyBookings.map((point) => point.count),
+    completedEvents: monthlyCompletedEvents.map((point) => point.count),
+    revenue: revenue.comparison.map((point) => point.current),
+  };
+
+  const trends: MetricTrends = {
+    customers: trendFromSeries(sparklines.customers),
+    managers: trendFromSeries(sparklines.managers),
+    packages: trendFromSeries(sparklines.packages),
+    bookings: trendFromSeries(sparklines.bookings),
+    completedEvents: trendFromSeries(sparklines.completedEvents),
+    revenue: trendFromSeries(sparklines.revenue),
+  };
+
   return {
-    totalCustomers: roleCounts.get("customer") ?? 0,
-    totalManagers: roleCounts.get("manager") ?? 0,
-    totalAdmins: roleCounts.get("admin") ?? 0,
+    safeMonths,
+    roleCounts,
+    bookingSummary,
     totalPackages,
-    totalBookings: bookingSummary.totalBookings,
-    completedEvents: bookingSummary.completedEvents,
-    totalRevenueReceived: paidStats.revenue,
-    successfulTransactions: paidStats.transactions,
+    paidStats,
     awaitingPayment,
-    monthlyRevenue,
+    pendingApprovals,
+    transactionRows,
+    revenue,
     statusDistribution,
     popularPackages,
     bookingsPerManager,
     recentBookings: recent.data,
+    recentManagers: recentManagersResult.data,
+    monthlyBookings,
+    monthlyNewCustomers,
+    monthlyNewManagers,
+    monthlyNewPackages,
+    monthlyCompletedEvents,
+    trends,
+    sparklines,
+  };
+}
+
+export async function getAdminOverview(
+  admin: AuthUser,
+  months = 12
+): Promise<AdminOverview> {
+  const metrics = await buildAdminMetrics(admin, months);
+
+  return {
+    totalCustomers: metrics.roleCounts.get("customer") ?? 0,
+    totalManagers: metrics.roleCounts.get("manager") ?? 0,
+    totalAdmins: metrics.roleCounts.get("admin") ?? 0,
+    totalPackages: metrics.totalPackages,
+    totalBookings: metrics.bookingSummary.totalBookings,
+    completedEvents: metrics.bookingSummary.completedEvents,
+    totalRevenueReceived: metrics.paidStats.revenue,
+    successfulTransactions: metrics.paidStats.transactions,
+    awaitingPayment: metrics.awaitingPayment,
+    pendingApprovals: metrics.pendingApprovals,
+    currentPeriodRevenue: metrics.revenue.currentTotal,
+    previousPeriodRevenue: metrics.revenue.previousTotal,
+    transactions: summarizeTransactionRows(metrics.transactionRows),
+    monthlyRevenue: metrics.revenue.current,
+    revenueComparison: metrics.revenue.comparison,
+    statusDistribution: metrics.statusDistribution,
+    popularPackages: metrics.popularPackages,
+    bookingsPerManager: metrics.bookingsPerManager,
+    recentBookings: metrics.recentBookings,
+    recentManagers: metrics.recentManagers,
+    monthlyBookings: metrics.monthlyBookings,
+    trends: metrics.trends,
+    sparklines: metrics.sparklines,
+  };
+}
+
+export async function getAdminAnalytics(
+  admin: AuthUser,
+  months = 12
+): Promise<AdminAnalytics> {
+  const metrics = await buildAdminMetrics(admin, months);
+  const transactionsSummary = summarizeTransactionRows(metrics.transactionRows);
+  const awaitingPaymentBookings = await listBookings(admin, {
+    page: 1,
+    limit: 5,
+    sort: "newest",
+    awaitingPayment: "true",
+  });
+
+  return {
+    months: metrics.safeMonths,
+    generatedAt: new Date(),
+    totalCustomers: metrics.roleCounts.get("customer") ?? 0,
+    totalManagers: metrics.roleCounts.get("manager") ?? 0,
+    totalAdmins: metrics.roleCounts.get("admin") ?? 0,
+    totalPackages: metrics.totalPackages,
+    totalBookings: metrics.bookingSummary.totalBookings,
+    completedEvents: metrics.bookingSummary.completedEvents,
+    totalRevenueReceived: metrics.paidStats.revenue,
+    successfulTransactions: metrics.paidStats.transactions,
+    pendingTransactions: transactionsSummary.pending.count,
+    failedTransactions: transactionsSummary.failed.count,
+    refundedTransactions: transactionsSummary.refunded.count,
+    transactions: transactionsSummary,
+    awaitingPayment: metrics.awaitingPayment,
+    awaitingPaymentBookings: awaitingPaymentBookings.data,
+    currentPeriodRevenue: metrics.revenue.currentTotal,
+    previousPeriodRevenue: metrics.revenue.previousTotal,
+    monthlyRevenue: metrics.revenue.current,
+    revenueComparison: metrics.revenue.comparison,
+    statusDistribution: metrics.statusDistribution,
+    popularPackages: metrics.popularPackages,
+    bookingsPerManager: metrics.bookingsPerManager,
+    monthlyBookings: metrics.monthlyBookings,
+    monthlyNewCustomers: metrics.monthlyNewCustomers,
+    monthlyNewManagers: metrics.monthlyNewManagers,
+    monthlyNewPackages: metrics.monthlyNewPackages,
+    monthlyCompletedEvents: metrics.monthlyCompletedEvents,
+    trends: metrics.trends,
+    sparklines: metrics.sparklines,
   };
 }

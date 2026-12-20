@@ -4,6 +4,7 @@ import { analyticsRouter } from "./analytics.routes.js";
 import { assistantRouter } from "./assistant.routes.js";
 import { bookingRouter } from "./booking.routes.js";
 import { categoryRouter } from "./category.routes.js";
+import { contactRouter } from "./contact.routes.js";
 import { healthRouter } from "./health.routes.js";
 import { managerRouter } from "./manager.routes.js";
 import { notificationRouter } from "./notification.routes.js";
@@ -17,6 +18,7 @@ export const apiRouter = Router();
 
 apiRouter.use("/health", healthRouter);
 apiRouter.use("/categories", categoryRouter);
+apiRouter.use("/contact", contactRouter);
 apiRouter.use("/packages", packageRouter);
 apiRouter.use("/reviews", reviewRouter);
 apiRouter.use("/bookings", bookingRouter);

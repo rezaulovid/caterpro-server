@@ -1,5 +1,6 @@
 import { ObjectId } from "mongodb";
 import { users } from "../db/collections.js";
+import { ROLE_STORAGE_VALUES } from "./roles.js";
 import type { UserDocument } from "../types/models.js";
 
 /** Batch-loads users keyed by both `_id` hex and any `id` field. */
@@ -36,7 +37,7 @@ export async function getInactiveManagerIds(): Promise<string[]> {
   const docs = await users()
     .find(
       {
-        role: "manager",
+        role: { $in: [...ROLE_STORAGE_VALUES.manager] },
         $or: [{ isActive: false }, { banned: true }],
       },
       { projection: { _id: 1, id: 1 } }

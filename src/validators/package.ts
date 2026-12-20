@@ -81,6 +81,9 @@ export const listPackagesQuerySchema = paginationQuerySchema.extend({
     .enum(["true", "false"])
     .optional()
     .transform((value) => value === "true"),
+  /** Admin moderation filters (ignored unless `includeHidden=true`). */
+  visibility: z.enum(["visible", "hidden"]).optional(),
+  status: z.enum(["draft", "published", "archived"]).optional(),
 });
 
 export type CreatePackageInput = z.infer<typeof createPackageSchema>;

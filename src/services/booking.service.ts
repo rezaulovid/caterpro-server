@@ -292,7 +292,7 @@ export async function listBookings(
   if (query.status) filter.status = query.status;
   if (query.paymentStatus) filter.paymentStatus = query.paymentStatus;
 
-  if (query.awaitingPayment) {
+  if (query.awaitingPayment === "true") {
     filter.status = "Completed";
     filter.paymentStatus = { $ne: "Paid" };
   }
