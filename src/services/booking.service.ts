@@ -12,13 +12,18 @@ import {
   nextEventStatus,
 } from "../lib/booking-rules.js";
 import { ApiError } from "../lib/http.js";
+import { recordAudit } from "../lib/audit.js";
 import { generateBookingNumber, toObjectId } from "../lib/ids.js";
 import { notifyUser } from "../lib/notifications.js";
 import { buildPagination, getPagination } from "../lib/pagination.js";
+import { normalizeRole } from "../lib/roles.js";
 import { escapeRegex } from "../lib/text.js";
 import type {
   AuthUser,
   BookingDocument,
+  BookingIssue,
+  BookingIssueStatus,
+  BookingIssueType,
   BookingStatus,
   BookingStatusEntry,
   MenuItem,
@@ -64,6 +69,17 @@ export interface PublicBooking {
   paymentStatus: BookingDocument["paymentStatus"];
   rejectionReason: string | null;
   statusHistory: BookingStatusEntry[];
+  issues?: Array<{
+    id: string;
+    type: BookingIssueType;
+    description: string;
+    status: BookingIssueStatus;
+    reportedBy: string;
+    createdAt: Date;
+    updatedAt: Date;
+    resolvedAt: Date | null;
+    resolutionNote: string | null;
+  }>;
   allowedActions: {
     canCancel: boolean;
     canPay: boolean;
@@ -127,6 +143,21 @@ function serializeBooking(
     paymentStatus: doc.paymentStatus,
     rejectionReason: doc.rejectionReason ?? null,
     statusHistory: doc.statusHistory ?? [],
+    ...(isAdmin
+      ? {
+          issues: (doc.issues ?? []).map((issue) => ({
+            id: issue.id.toHexString(),
+            type: issue.type,
+            description: issue.description,
+            status: issue.status,
+            reportedBy: issue.reportedBy,
+            createdAt: issue.createdAt,
+            updatedAt: issue.updatedAt,
+            resolvedAt: issue.resolvedAt ?? null,
+            resolutionNote: issue.resolutionNote ?? null,
+          })),
+        }
+      : {}),
     allowedActions: {
       canCancel,
       canPay,
@@ -194,7 +225,7 @@ export async function createBooking(
 
   if (
     !manager ||
-    manager.role !== "manager" ||
+    normalizeRole(manager.role) !== "manager" ||
     manager.isActive === false ||
     manager.banned === true
   ) {
@@ -290,7 +321,36 @@ export async function listBookings(
   if (user.role === "manager") filter.managerId = user.id;
 
   if (query.status) filter.status = query.status;
+  if (query.statuses) {
+    const allowed: readonly BookingStatus[] = [
+      "Pending",
+      "Confirmed",
+      "Preparation",
+      "In Progress",
+      "Completed",
+      "Rejected",
+      "Cancelled",
+    ];
+    const statuses = query.statuses
+      .split(",")
+      .map((value) => value.trim())
+      .filter((value): value is BookingStatus =>
+        (allowed as readonly string[]).includes(value)
+      );
+    if (statuses.length > 0) {
+      filter.status = { $in: statuses };
+    }
+  }
   if (query.paymentStatus) filter.paymentStatus = query.paymentStatus;
+
+  // Event workflow groups: Confirmed → Preparation → In Progress → Completed.
+  if (query.stage === "upcoming") {
+    filter.status = { $in: ["Confirmed", "Preparation"] };
+  } else if (query.stage === "ongoing") {
+    filter.status = "In Progress";
+  } else if (query.stage === "completed") {
+    filter.status = "Completed";
+  }
 
   if (query.awaitingPayment === "true") {
     filter.status = "Completed";
@@ -356,6 +416,145 @@ export async function getBookingDetail(
 
   const payment = await buildPaymentSummary(doc._id);
   return serializeBooking(doc, user, payment);
+}
+
+export async function createBookingIssue(
+  admin: AuthUser,
+  id: string,
+  input: { type: BookingIssueType; description: string }
+): Promise<PublicBooking> {
+  const bookingId = toObjectId(id, "booking id");
+  const booking = await bookings().findOne({ _id: bookingId });
+  if (!booking) throw ApiError.notFound("Booking not found.");
+
+  const now = new Date();
+  const issue: BookingIssue = {
+    id: new ObjectId(),
+    type: input.type,
+    description: input.description,
+    status: "open",
+    reportedBy: admin.id,
+    createdAt: now,
+    updatedAt: now,
+    resolvedAt: null,
+    resolutionNote: null,
+  };
+
+  await bookings().updateOne(
+    { _id: bookingId },
+    {
+      $push: { issues: issue },
+      $set: { updatedAt: now },
+    }
+  );
+
+  await recordAudit({
+    actorId: admin.id,
+    action: "booking.issue_created",
+    targetId: bookingId.toHexString(),
+    details: { issueId: issue.id.toHexString(), type: issue.type },
+  });
+
+  const updated = await bookings().findOne({ _id: bookingId });
+  if (!updated) throw ApiError.notFound("Booking not found.");
+  const payment = await buildPaymentSummary(updated._id);
+  return serializeBooking(updated, admin, payment);
+}
+
+export async function reportBookingIssue(
+  reporter: AuthUser,
+  id: string,
+  input: { type: BookingIssueType; description: string }
+): Promise<PublicBooking> {
+  if (reporter.role !== "customer" && reporter.role !== "manager") {
+    throw ApiError.forbidden("Only customers and catering managers may report booking issues.");
+  }
+
+  const bookingId = toObjectId(id, "booking id");
+  const booking = await bookings().findOne({ _id: bookingId });
+  if (!booking) throw ApiError.notFound("Booking not found.");
+  assertCanAccessBooking(booking, reporter);
+
+  const now = new Date();
+  const issue: BookingIssue = {
+    id: new ObjectId(),
+    type: input.type,
+    description: input.description,
+    status: "open",
+    reportedBy: reporter.id,
+    createdAt: now,
+    updatedAt: now,
+    resolvedAt: null,
+    resolutionNote: null,
+  };
+
+  await bookings().updateOne(
+    { _id: bookingId },
+    { $push: { issues: issue }, $set: { updatedAt: now } }
+  );
+
+  await recordAudit({
+    actorId: reporter.id,
+    action: "booking.issue_reported",
+    targetId: bookingId.toHexString(),
+    details: { issueId: issue.id.toHexString(), type: issue.type },
+  });
+
+  const updated = await bookings().findOne({ _id: bookingId });
+  if (!updated) throw ApiError.notFound("Booking not found.");
+  const payment = await buildPaymentSummary(updated._id);
+  return serializeBooking(updated, reporter, payment);
+}
+
+export async function updateBookingIssue(
+  admin: AuthUser,
+  id: string,
+  issueId: string,
+  input: { status: BookingIssueStatus; resolutionNote?: string }
+): Promise<PublicBooking> {
+  const bookingId = toObjectId(id, "booking id");
+  let issueObjectId: ObjectId;
+  try {
+    issueObjectId = new ObjectId(issueId);
+  } catch {
+    throw ApiError.badRequest("Invalid booking issue id.");
+  }
+
+  const now = new Date();
+  const resolved =
+    input.status === "resolved" || input.status === "dismissed";
+  const setFields: Record<string, unknown> = {
+    "issues.$[issue].status": input.status,
+    "issues.$[issue].updatedAt": now,
+    "issues.$[issue].resolvedAt": resolved ? now : null,
+    "issues.$[issue].resolutionNote":
+      input.resolutionNote?.trim() || null,
+  };
+
+  const result = await bookings().updateOne(
+    { _id: bookingId, "issues.id": issueObjectId },
+    { $set: { ...setFields, updatedAt: now } },
+    { arrayFilters: [{ "issue.id": issueObjectId }] }
+  );
+
+  if (result.matchedCount === 0) {
+    throw ApiError.notFound("Booking or issue not found.");
+  }
+
+  await recordAudit({
+    actorId: admin.id,
+    action: "booking.issue_updated",
+    targetId: bookingId.toHexString(),
+    details: {
+      issueId: issueObjectId.toHexString(),
+      status: input.status,
+    },
+  });
+
+  const updated = await bookings().findOne({ _id: bookingId });
+  if (!updated) throw ApiError.notFound("Booking not found.");
+  const payment = await buildPaymentSummary(updated._id);
+  return serializeBooking(updated, admin, payment);
 }
 
 export async function cancelBooking(

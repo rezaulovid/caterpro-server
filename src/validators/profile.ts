@@ -1,6 +1,5 @@
 import { Buffer } from "node:buffer";
 import { z } from "zod";
-import { imageUrlSchema } from "./common.js";
 
 /** Largest decoded profile photo accepted from the browser (300 KB). */
 export const PROFILE_IMAGE_MAX_BYTES = 300 * 1024;
@@ -90,10 +89,39 @@ export const profileImageSchema = z
     "Enter a valid image URL or upload a PNG, JPEG or WebP image up to 300 KB."
   );
 
+export const businessImageSchema = z
+  .string()
+  .trim()
+  .max(
+    PROFILE_IMAGE_MAX_DATA_URL_LENGTH,
+    "Business image is too large. Choose an image under 2 MB."
+  )
+  .refine(
+    isValidProfileImageValue,
+    "Enter a valid image URL or upload a PNG, JPEG or WebP image up to 300 KB."
+  );
+
+/** Allows clearing the phone (empty string) or a 7–15 digit number. */
+function isValidPhone(value: string): boolean {
+  if (!value) return true;
+
+  const digits = value.replace(/\D/g, "");
+  return (
+    /^\+?[0-9][0-9\s().-]*$/.test(value) &&
+    digits.length >= 7 &&
+    digits.length <= 15
+  );
+}
+
 export const updateProfileSchema = z.object({
   name: z.string().trim().min(2, "Name is required.").max(120).optional(),
   image: profileImageSchema.optional(),
-  phone: z.string().trim().max(40).optional(),
+  phone: z
+    .string()
+    .trim()
+    .max(40)
+    .refine(isValidPhone, "Enter a valid phone number (7–15 digits).")
+    .optional(),
   address: z.string().trim().max(300).optional(),
 
   // Manager business fields (ignored for non-managers).
@@ -101,5 +129,5 @@ export const updateProfileSchema = z.object({
   businessDescription: z.string().trim().max(2000).optional(),
   contactNumber: z.string().trim().max(40).optional(),
   businessAddress: z.string().trim().max(300).optional(),
-  businessImage: z.union([imageUrlSchema, z.literal("")]).optional(),
+  businessImage: businessImageSchema.optional(),
 });

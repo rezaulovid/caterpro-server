@@ -39,6 +39,8 @@ export const createBookingSchema = z.object({
 
 export const listBookingsQuerySchema = paginationQuerySchema.extend({
   status: z.enum(BOOKING_STATUS_VALUES).optional(),
+  /** Comma-separated statuses used by the manager events workflow. */
+  statuses: z.string().trim().max(200).optional(),
   paymentStatus: z.enum(PAYMENT_STATUS_VALUES).optional(),
   search: z.string().trim().max(120).optional(),
   managerId: z.string().trim().max(64).optional(),
@@ -46,6 +48,12 @@ export const listBookingsQuerySchema = paginationQuerySchema.extend({
   eventDateFrom: z.coerce.date().optional(),
   eventDateTo: z.coerce.date().optional(),
   awaitingPayment: z.enum(["true", "false"]).optional(),
+  /**
+   * Event workflow group used by the manager Events tabs:
+   * `upcoming` = Confirmed + Preparation, `ongoing` = In Progress,
+   * `completed` = Completed.
+   */
+  stage: z.enum(["upcoming", "ongoing", "completed"]).optional(),
   sort: z.enum(["newest", "oldest", "event-date"]).default("newest"),
 });
 
@@ -70,6 +78,17 @@ export const createReviewSchema = z.object({
     .trim()
     .min(10, "Please write at least 10 characters.")
     .max(2000),
+});
+
+export const createBookingIssueSchema = z.object({
+  type: z.enum([
+    "customer_complaint",
+    "manager_complaint",
+    "fraud",
+    "payment",
+    "other",
+  ]),
+  description: z.string().trim().min(3).max(2000),
 });
 
 export const updateReviewApprovalSchema = z.object({

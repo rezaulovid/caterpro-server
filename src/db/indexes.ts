@@ -49,6 +49,7 @@ export async function ensureIndexes(): Promise<void> {
       { key: { paymentStatus: 1 }, name: "booking_payment_status" },
       { key: { eventDate: 1 }, name: "booking_event_date" },
       { key: { packageId: 1 }, name: "booking_package" },
+      { key: { "issues.status": 1 }, name: "booking_issue_status" },
     ]),
 
     db.collection("transactions").createIndexes([

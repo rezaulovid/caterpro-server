@@ -649,9 +649,12 @@ function summarizeTransactionRows(
   };
 }
 
-async function loadTransactionStatusRows(): Promise<TransactionStatusRow[]> {
+async function loadTransactionStatusRows(
+  match: Filter<TransactionDocument> = {}
+): Promise<TransactionStatusRow[]> {
   return transactions()
     .aggregate<TransactionStatusRow>([
+      { $match: match },
       {
         $group: {
           _id: "$status",
@@ -661,6 +664,21 @@ async function loadTransactionStatusRows(): Promise<TransactionStatusRow[]> {
       },
     ])
     .toArray();
+}
+
+/** Transaction counts/amounts by status plus awaiting payment for one manager. */
+export async function getManagerTransactionSummary(
+  managerId: string
+): Promise<AdminTransactionSummary> {
+  const [rows, awaitingPayment] = await Promise.all([
+    loadTransactionStatusRows({ managerId }),
+    getAwaitingPayment({ managerId }),
+  ]);
+
+  return {
+    ...summarizeTransactionRows(rows),
+    awaitingPayment,
+  };
 }
 
 /** Transaction counts/amounts by status plus completed bookings awaiting payment. */
@@ -716,25 +734,84 @@ export interface ManagerOverview {
   pendingTransactions: number;
   awaitingPayment: AwaitingPaymentSummary;
   monthlyRevenue: MonthlyRevenuePoint[];
+  monthlyBookings: MonthlyCountPoint[];
+  monthlyCompletedEvents: MonthlyCountPoint[];
   statusDistribution: StatusDistributionPoint[];
   recentBookings: PublicBooking[];
 }
 
-export async function getManagerOverview(
-  user: AuthUser
-): Promise<ManagerOverview> {
+export interface ManagerMetricTrends {
+  bookings: MetricTrend;
+  completedEvents: MetricTrend;
+  revenue: MetricTrend;
+}
+
+export interface ManagerMetricSparklines {
+  bookings: number[];
+  completedEvents: number[];
+  revenue: number[];
+}
+
+export interface ManagerDashboardOverview extends ManagerOverview {
+  transactions: AdminTransactionSummary;
+  revenueComparison: RevenueComparisonPoint[];
+  monthlyBookings: MonthlyCountPoint[];
+  monthlyCompletedEvents: MonthlyCountPoint[];
+  trends: ManagerMetricTrends;
+  sparklines: ManagerMetricSparklines;
+  pendingRequestsList: PublicBooking[];
+  upcomingEvents: PublicBooking[];
+}
+
+interface ManagerMetrics {
+  safeMonths: number;
+  summary: BookingSummary;
+  totalPackages: number;
+  paidStats: { revenue: number; transactions: number };
+  transactionSummary: AdminTransactionSummary;
+  revenue: {
+    current: MonthlyRevenuePoint[];
+    comparison: RevenueComparisonPoint[];
+    currentTotal: number;
+    previousTotal: number;
+  };
+  statusDistribution: StatusDistributionPoint[];
+  monthlyBookings: MonthlyCountPoint[];
+  monthlyCompletedEvents: MonthlyCountPoint[];
+  recentBookings: PublicBooking[];
+  pendingRequestsList: PublicBooking[];
+  upcomingEvents: PublicBooking[];
+  trends: ManagerMetricTrends;
+  sparklines: ManagerMetricSparklines;
+}
+
+async function buildManagerMetrics(
+  user: AuthUser,
+  months: number
+): Promise<ManagerMetrics> {
   const bookingMatch: Filter<BookingDocument> = { managerId: user.id };
   const txMatch: Filter<TransactionDocument> = { managerId: user.id };
+  const safeMonths = clampMonths(months, 12);
+  const now = new Date();
+  const startOfToday = new Date(
+    Date.UTC(now.getUTCFullYear(), now.getUTCMonth(), now.getUTCDate())
+  );
 
   const [
     summary,
     totalPackages,
     paidStats,
-    pendingTransactions,
+    transactionRows,
     awaitingPayment,
-    monthlyRevenue,
+    revenue,
     statusDistribution,
+    monthlyBookings,
+    monthlyCompletedEvents,
     recent,
+    pendingRequests,
+    confirmedEvents,
+    preparationEvents,
+    inProgressEvents,
   ] = await Promise.all([
     getBookingSummary(bookingMatch),
     packages().countDocuments({
@@ -742,27 +819,137 @@ export async function getManagerOverview(
       status: { $ne: "archived" },
     }),
     getPaidTransactionStats(txMatch),
-    transactions().countDocuments({ managerId: user.id, status: "Pending" }),
+    loadTransactionStatusRows(txMatch),
     getAwaitingPayment(bookingMatch),
-    getMonthlyRevenue(txMatch, 12),
+    getRevenueComparison(txMatch, safeMonths),
     getStatusDistribution(bookingMatch),
+    getMonthlyBookings(bookingMatch, safeMonths),
+    getMonthlyCompletedEvents(bookingMatch, safeMonths),
     listBookings(user, { page: 1, limit: 5, sort: "newest" }),
+    listBookings(user, {
+      page: 1,
+      limit: 5,
+      status: "Pending",
+      sort: "newest",
+    }),
+    listBookings(user, {
+      page: 1,
+      limit: 10,
+      status: "Confirmed",
+      sort: "event-date",
+    }),
+    listBookings(user, {
+      page: 1,
+      limit: 10,
+      status: "Preparation",
+      sort: "event-date",
+    }),
+    listBookings(user, {
+      page: 1,
+      limit: 10,
+      status: "In Progress",
+      sort: "event-date",
+    }),
   ]);
 
+  const upcomingEvents = [
+    ...confirmedEvents.data,
+    ...preparationEvents.data,
+    ...inProgressEvents.data,
+  ]
+    .filter(
+      (booking) =>
+        new Date(booking.eventDate).getTime() >= startOfToday.getTime()
+    )
+    .sort(
+      (left, right) =>
+        new Date(left.eventDate).getTime() - new Date(right.eventDate).getTime()
+    )
+    .slice(0, 5);
+
+  const sparklines: ManagerMetricSparklines = {
+    bookings: monthlyBookings.map((point) => point.count),
+    completedEvents: monthlyCompletedEvents.map((point) => point.count),
+    revenue: revenue.comparison.map((point) => point.current),
+  };
+
   return {
+    safeMonths,
+    summary,
     totalPackages,
-    totalBookingRequests: summary.totalBookings,
-    pendingRequests: summary.pendingRequests,
-    confirmedBookings: summary.confirmedBookings,
-    completedEvents: summary.completedEvents,
-    // Only verified paid transactions count as received revenue.
-    totalRevenueReceived: paidStats.revenue,
-    successfulTransactions: paidStats.transactions,
-    pendingTransactions,
-    awaitingPayment,
-    monthlyRevenue,
+    paidStats,
+    transactionSummary: {
+      ...summarizeTransactionRows(transactionRows),
+      awaitingPayment,
+    },
+    revenue,
     statusDistribution,
+    monthlyBookings,
+    monthlyCompletedEvents,
     recentBookings: recent.data,
+    pendingRequestsList: pendingRequests.data,
+    upcomingEvents,
+    trends: {
+      bookings: trendFromSeries(sparklines.bookings),
+      completedEvents: trendFromSeries(sparklines.completedEvents),
+      revenue: trendFromSeries(sparklines.revenue),
+    },
+    sparklines,
+  };
+}
+
+export async function getManagerOverview(
+  user: AuthUser
+): Promise<ManagerOverview> {
+  const metrics = await buildManagerMetrics(user, 12);
+
+  return {
+    totalPackages: metrics.totalPackages,
+    totalBookingRequests: metrics.summary.totalBookings,
+    pendingRequests: metrics.summary.pendingRequests,
+    confirmedBookings: metrics.summary.confirmedBookings,
+    completedEvents: metrics.summary.completedEvents,
+    // Only verified paid transactions count as received revenue.
+    totalRevenueReceived: metrics.paidStats.revenue,
+    successfulTransactions: metrics.paidStats.transactions,
+    pendingTransactions: metrics.transactionSummary.pending.count,
+    awaitingPayment: metrics.transactionSummary.awaitingPayment,
+    monthlyRevenue: metrics.revenue.current,
+    monthlyBookings: metrics.monthlyBookings,
+    monthlyCompletedEvents: metrics.monthlyCompletedEvents,
+    statusDistribution: metrics.statusDistribution,
+    recentBookings: metrics.recentBookings,
+  };
+}
+
+/** Full manager dashboard payload for `/api/manager/overview`. */
+export async function getManagerDashboard(
+  user: AuthUser,
+  months = 12
+): Promise<ManagerDashboardOverview> {
+  const metrics = await buildManagerMetrics(user, months);
+
+  return {
+    totalPackages: metrics.totalPackages,
+    totalBookingRequests: metrics.summary.totalBookings,
+    pendingRequests: metrics.summary.pendingRequests,
+    confirmedBookings: metrics.summary.confirmedBookings,
+    completedEvents: metrics.summary.completedEvents,
+    totalRevenueReceived: metrics.paidStats.revenue,
+    successfulTransactions: metrics.paidStats.transactions,
+    pendingTransactions: metrics.transactionSummary.pending.count,
+    awaitingPayment: metrics.transactionSummary.awaitingPayment,
+    monthlyRevenue: metrics.revenue.current,
+    monthlyBookings: metrics.monthlyBookings,
+    monthlyCompletedEvents: metrics.monthlyCompletedEvents,
+    statusDistribution: metrics.statusDistribution,
+    recentBookings: metrics.recentBookings,
+    transactions: metrics.transactionSummary,
+    revenueComparison: metrics.revenue.comparison,
+    trends: metrics.trends,
+    sparklines: metrics.sparklines,
+    pendingRequestsList: metrics.pendingRequestsList,
+    upcomingEvents: metrics.upcomingEvents,
   };
 }
 

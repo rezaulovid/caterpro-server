@@ -22,8 +22,10 @@ import {
   getAdminTransactionSummary,
 } from "../services/analytics.service.js";
 import {
+  createBookingIssue,
   getBookingDetail,
   listBookings,
+  updateBookingIssue,
 } from "../services/booking.service.js";
 import {
   createCategory,
@@ -54,8 +56,12 @@ import {
   managerListQuerySchema,
   notificationListQuerySchema,
   packageVisibilitySchema,
+  updateBookingIssueSchema,
 } from "../validators/admin.js";
-import { listBookingsQuerySchema } from "../validators/booking.js";
+import {
+  createBookingIssueSchema,
+  listBookingsQuerySchema,
+} from "../validators/booking.js";
 import {
   createCategorySchema,
   updateCategorySchema,
@@ -388,6 +394,34 @@ adminRouter.get(
     sendData(
       res,
       await getBookingDetail(param(req, "id"), currentUser(req))
+    );
+  })
+);
+
+adminRouter.post(
+  "/bookings/:id/issues",
+  asyncHandler(async (req, res) => {
+    const input = parseInput(createBookingIssueSchema, req.body);
+    sendData(
+      res,
+      await createBookingIssue(currentUser(req), param(req, "id"), input),
+      201
+    );
+  })
+);
+
+adminRouter.patch(
+  "/bookings/:id/issues/:issueId",
+  asyncHandler(async (req, res) => {
+    const input = parseInput(updateBookingIssueSchema, req.body);
+    sendData(
+      res,
+      await updateBookingIssue(
+        currentUser(req),
+        param(req, "id"),
+        param(req, "issueId"),
+        input
+      )
     );
   })
 );

@@ -9,7 +9,7 @@ import {
 import { ApiError } from "../lib/http.js";
 import { generateMenuItemId, toObjectId } from "../lib/ids.js";
 import { buildPagination, getPagination } from "../lib/pagination.js";
-import { ROLE_STORAGE_VALUES } from "../lib/roles.js";
+import { normalizeRole, ROLE_STORAGE_VALUES } from "../lib/roles.js";
 import { escapeRegex, toSlug } from "../lib/text.js";
 import { getInactiveManagerIds, loadUsersByIds } from "../lib/user-lookup.js";
 import type {
@@ -251,7 +251,7 @@ export async function getPackageDetail(
     const managerDoc = manager.get(doc.managerId);
     if (
       !managerDoc ||
-      managerDoc.role !== "manager" ||
+      normalizeRole(managerDoc.role) !== "manager" ||
       managerDoc.isActive === false ||
       managerDoc.banned === true
     ) {
@@ -446,7 +446,10 @@ export async function deletePackage(
 /** Lists the authenticated manager's own packages, including hidden ones. */
 export async function listManagerPackages(
   managerId: string,
-  query: { page: number; limit: number; search?: string }
+  query: Pick<
+    ListPackagesQuery,
+    "page" | "limit" | "search" | "category" | "visibility" | "status"
+  > & { sort?: ListPackagesQuery["sort"] }
 ): Promise<{
   data: PublicPackage[];
   pagination: { page: number; limit: number; total: number; totalPages: number };
@@ -456,14 +459,40 @@ export async function listManagerPackages(
 
   if (query.search) {
     const regex = new RegExp(escapeRegex(query.search), "i");
-    filter.$or = [{ name: regex }, { categoryName: regex }];
+    filter.$or = [
+      { name: regex },
+      { description: regex },
+      { categoryName: regex },
+    ];
   }
+
+  if (query.category) {
+    const category = await resolveCategory(query.category);
+    if (!category) {
+      return { data: [], pagination: buildPagination(page, limit, 0) };
+    }
+    filter.categoryId = category._id;
+  }
+
+  if (query.visibility === "visible") filter.isVisible = true;
+  if (query.visibility === "hidden") filter.isVisible = false;
+  if (query.status) filter.status = query.status;
+
+  const sortMap: Record<
+    ListPackagesQuery["sort"],
+    Record<string, 1 | -1>
+  > = {
+    "price-asc": { pricePerPerson: 1, _id: 1 },
+    "price-desc": { pricePerPerson: -1, _id: 1 },
+    newest: { createdAt: -1, _id: -1 },
+    name: { name: 1, _id: 1 },
+  };
 
   const [total, docs] = await Promise.all([
     packages().countDocuments(filter),
     packages()
       .find(filter)
-      .sort({ updatedAt: -1, _id: -1 })
+      .sort(sortMap[query.sort ?? "newest"])
       .skip(skip)
       .limit(limit)
       .toArray(),

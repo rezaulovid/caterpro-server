@@ -21,6 +21,7 @@ export interface PublicTransaction {
   transactionId: string;
   bookingId: string;
   bookingNumber: string;
+  packageName: string | null;
   customer: { id: string; name: string };
   manager: { id: string; name: string };
   amount: number;
@@ -49,13 +50,15 @@ function gatewayBaseUrl(): string {
 }
 
 function serializeTransaction(
-  doc: TransactionDocument & { _id: ObjectId }
+  doc: TransactionDocument & { _id: ObjectId },
+  packageName: string | null = null
 ): PublicTransaction {
   return {
     id: doc._id.toHexString(),
     transactionId: doc.transactionId,
     bookingId: doc.bookingId.toHexString(),
     bookingNumber: doc.bookingNumber,
+    packageName,
     customer: { id: doc.customerId, name: doc.customerName },
     manager: { id: doc.managerId, name: doc.managerName },
     amount: doc.amount,
@@ -702,8 +705,15 @@ export async function listPayments(
       .toArray(),
   ]);
 
+  const packageNames = await loadPackageNames(docs);
+
   return {
-    data: docs.map(serializeTransaction),
+    data: docs.map((doc) =>
+      serializeTransaction(
+        doc,
+        packageNames.get(doc.bookingId.toHexString()) ?? null
+      )
+    ),
     pagination: buildPagination(page, limit, total),
   };
 }
@@ -726,5 +736,42 @@ export async function getPaymentDetail(
     throw ApiError.forbidden("You do not have access to this transaction.");
   }
 
-  return serializeTransaction(doc);
+  const packageNames = await loadPackageNames([doc]);
+  return serializeTransaction(
+    doc,
+    packageNames.get(doc.bookingId.toHexString()) ?? null
+  );
+}
+
+/**
+ * Resolves the booked package name for each transaction's booking without
+ * changing the stored transaction shape. Missing bookings simply yield `null`.
+ */
+async function loadPackageNames(
+  docs: readonly (TransactionDocument & { _id: ObjectId })[]
+): Promise<Map<string, string>> {
+  const result = new Map<string, string>();
+  if (docs.length === 0) return result;
+
+  const uniqueIds = [
+    ...new Set(docs.map((doc) => doc.bookingId.toHexString())),
+  ];
+  const objectIds = uniqueIds
+    .filter((id) => ObjectId.isValid(id))
+    .map((id) => new ObjectId(id));
+  if (objectIds.length === 0) return result;
+
+  const bookingDocs = await bookings()
+    .find(
+      { _id: { $in: objectIds } },
+      { projection: { packageSnapshot: 1 } }
+    )
+    .toArray();
+
+  for (const booking of bookingDocs) {
+    const name = booking.packageSnapshot?.name?.trim();
+    if (name) result.set(booking._id.toHexString(), name);
+  }
+
+  return result;
 }

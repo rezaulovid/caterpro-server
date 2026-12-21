@@ -47,6 +47,11 @@ export const analyticsRangeQuerySchema = z.object({
 
 export const notificationListQuerySchema = paginationQuerySchema;
 
+export const updateBookingIssueSchema = z.object({
+  status: z.enum(["open", "investigating", "resolved", "dismissed"]),
+  resolutionNote: z.string().trim().max(1000).optional(),
+});
+
 export const assistantChatSchema = z.object({
   messages: z
     .array(

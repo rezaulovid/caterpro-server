@@ -137,6 +137,31 @@ export interface BookingStatusEntry {
   note?: string;
 }
 
+export type BookingIssueType =
+  | "customer_complaint"
+  | "manager_complaint"
+  | "fraud"
+  | "payment"
+  | "other";
+
+export type BookingIssueStatus =
+  | "open"
+  | "investigating"
+  | "resolved"
+  | "dismissed";
+
+export interface BookingIssue {
+  id: ObjectId;
+  type: BookingIssueType;
+  description: string;
+  status: BookingIssueStatus;
+  reportedBy: string;
+  createdAt: Date;
+  updatedAt: Date;
+  resolvedAt: Date | null;
+  resolutionNote: string | null;
+}
+
 export interface BookingDocument {
   _id: ObjectId;
   bookingNumber: string;
@@ -157,6 +182,7 @@ export interface BookingDocument {
   paymentStatus: PaymentStatus;
   rejectionReason: string | null;
   statusHistory: BookingStatusEntry[];
+  issues?: BookingIssue[];
   createdAt: Date;
   updatedAt: Date;
 }

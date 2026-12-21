@@ -13,11 +13,13 @@ import {
   decideBooking,
   getBookingDetail,
   listBookings,
+  reportBookingIssue,
   updateEventStatus,
 } from "../services/booking.service.js";
 import {
   bookingDecisionSchema,
   cancelBookingSchema,
+  createBookingIssueSchema,
   createBookingSchema,
   listBookingsQuerySchema,
   updateBookingStatusSchema,
@@ -52,6 +54,20 @@ bookingRouter.get(
   asyncHandler(async (req, res) => {
     const detail = await getBookingDetail(param(req, "id"), currentUser(req));
     sendData(res, detail);
+  })
+);
+
+bookingRouter.post(
+  "/:id/issues",
+  requireRole("customer", "manager"),
+  asyncHandler(async (req, res) => {
+    const input = parseInput(createBookingIssueSchema, req.body);
+    const booking = await reportBookingIssue(
+      currentUser(req),
+      param(req, "id"),
+      input
+    );
+    sendData(res, booking, 201);
   })
 );
 

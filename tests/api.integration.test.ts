@@ -1164,7 +1164,192 @@ describe("payments, server-side verification and analytics", () => {
   });
 });
 
+describe("manager dashboard workspace APIs", () => {
+  it("returns the aggregated manager overview scoped to the authenticated manager", async () => {
+    const noAuth = await request(app).get("/api/manager/overview");
+    expect(noAuth.status).toBe(401);
+
+    const customerAttempt = await request(app)
+      .get("/api/manager/overview")
+      .set(auth(tokens[CUSTOMER_1] as string));
+    expect(customerAttempt.status).toBe(403);
+
+    const overview = await request(app)
+      .get("/api/manager/overview?months=6")
+      .set(auth(tokens[MANAGER_1] as string));
+    expect(overview.status, JSON.stringify(overview.body)).toBe(200);
+    const data = overview.body.data;
+    expect(data).toMatchObject({
+      totalPackages: 2,
+      totalBookingRequests: 5,
+      pendingRequests: 0,
+      confirmedBookings: 0,
+      completedEvents: 3,
+      totalRevenueReceived: 168_000,
+      successfulTransactions: 2,
+    });
+    expect(data.awaitingPayment).toEqual({ count: 1, amount: 40_000 });
+    expect(data.transactions).toMatchObject({
+      totalTransactions: 3,
+      revenueReceived: 168_000,
+      successfulTransactions: 2,
+      successful: { count: 2, amount: 168_000 },
+      failed: { count: 1 },
+      awaitingPayment: { count: 1, amount: 40_000 },
+    });
+    expect(data.revenueComparison).toHaveLength(6);
+    expect(data.monthlyBookings).toHaveLength(6);
+    expect(data.monthlyCompletedEvents).toHaveLength(6);
+    expect(data.sparklines.bookings).toHaveLength(6);
+    expect(data.sparklines.completedEvents).toHaveLength(6);
+    expect(data.sparklines.revenue).toHaveLength(6);
+    expect(data.trends.bookings).toHaveProperty("changePercent");
+    expect(data.pendingRequestsList).toEqual([]);
+    expect(data.upcomingEvents).toEqual([]);
+    expect(Array.isArray(data.recentBookings)).toBe(true);
+
+    const otherManager = await request(app)
+      .get("/api/manager/overview")
+      .set(auth(tokens[MANAGER_2] as string));
+    expect(otherManager.status).toBe(200);
+    expect(otherManager.body.data).toMatchObject({
+      totalPackages: 1,
+      totalBookingRequests: 0,
+      completedEvents: 0,
+      totalRevenueReceived: 0,
+      successfulTransactions: 0,
+    });
+    expect(otherManager.body.data.recentBookings).toEqual([]);
+    expect(otherManager.body.data.transactions.totalTransactions).toBe(0);
+    expect(otherManager.body.data.transactions.awaitingPayment).toEqual({
+      count: 0,
+      amount: 0,
+    });
+  });
+
+  it("filters and sorts only the manager's own packages", async () => {
+    const all = await request(app)
+      .get("/api/manager/packages")
+      .set(auth(tokens[MANAGER_1] as string));
+    expect(all.status).toBe(200);
+    expect(all.body.pagination.total).toBe(3);
+
+    const managerTwo = await request(app)
+      .get("/api/manager/packages")
+      .set(auth(tokens[MANAGER_2] as string));
+    expect(managerTwo.body.pagination.total).toBe(1);
+    expect(managerTwo.body.data[0].name).toBe("Garden Soiree");
+
+    const byCategory = await request(app)
+      .get("/api/manager/packages?category=corporate")
+      .set(auth(tokens[MANAGER_1] as string));
+    expect(byCategory.body.pagination.total).toBe(1);
+    expect(byCategory.body.data[0].name).toBe("Corporate Lunch");
+
+    const hidden = await request(app)
+      .get("/api/manager/packages?visibility=hidden")
+      .set(auth(tokens[MANAGER_1] as string));
+    expect(hidden.body.pagination.total).toBe(1);
+    expect(hidden.body.data[0].id).toBe(weddingPackageId);
+
+    const published = await request(app)
+      .get("/api/manager/packages?status=published")
+      .set(auth(tokens[MANAGER_1] as string));
+    expect(published.body.pagination.total).toBe(2);
+
+    const archived = await request(app)
+      .get("/api/manager/packages?status=archived")
+      .set(auth(tokens[MANAGER_1] as string));
+    expect(archived.body.pagination.total).toBe(1);
+
+    const byPrice = await request(app)
+      .get("/api/manager/packages?sort=price-asc")
+      .set(auth(tokens[MANAGER_1] as string));
+    expect(
+      byPrice.body.data.map((item: { name: string }) => item.name)
+    ).toEqual(["Birthday Bash", "Corporate Lunch", "Wedding Feast"]);
+
+    const search = await request(app)
+      .get("/api/manager/packages?search=party")
+      .set(auth(tokens[MANAGER_1] as string));
+    expect(search.body.pagination.total).toBe(1);
+    expect(search.body.data[0].name).toBe("Birthday Bash");
+  });
+
+  it("supports workflow stages on role-scoped booking lists", async () => {
+    const completed = await request(app)
+      .get("/api/bookings?stage=completed")
+      .set(auth(tokens[MANAGER_1] as string));
+    expect(completed.status).toBe(200);
+    expect(completed.body.pagination.total).toBe(3);
+
+    const upcoming = await request(app)
+      .get("/api/bookings?stage=upcoming")
+      .set(auth(tokens[MANAGER_1] as string));
+    expect(upcoming.body.pagination.total).toBe(0);
+
+    const multi = await request(app)
+      .get("/api/bookings?statuses=Rejected,Cancelled,Pending")
+      .set(auth(tokens[MANAGER_1] as string));
+    expect(multi.body.pagination.total).toBe(2);
+
+    const otherManager = await request(app)
+      .get("/api/bookings?stage=completed")
+      .set(auth(tokens[MANAGER_2] as string));
+    expect(otherManager.body.pagination.total).toBe(0);
+  });
+});
+
 describe("admin, profiles, notifications and assistant", () => {
+  it("records and resolves booking issues with admin-only access", async () => {
+    const customerReport = await request(app)
+      .post(`/api/bookings/${booking1Id}/issues`)
+      .set(auth(tokens[CUSTOMER_1] as string))
+      .send({ type: "payment", description: "The payment attempt needs verification." });
+    expect(customerReport.status).toBe(201);
+
+    const adminDetail = await request(app)
+      .get(`/api/admin/bookings/${booking1Id}`)
+      .set(auth(tokens[ADMIN_ID] as string));
+    expect(adminDetail.status).toBe(200);
+    expect(adminDetail.body.data.issues).toHaveLength(1);
+
+    const forbiddenAdminCreate = await request(app)
+      .post(`/api/admin/bookings/${booking1Id}/issues`)
+      .set(auth(tokens[CUSTOMER_1] as string))
+      .send({ type: "payment", description: "Customer should not use the admin route." });
+    expect(forbiddenAdminCreate.status).toBe(403);
+
+    const issueId = adminDetail.body.data.issues[0].id as string;
+    const investigating = await request(app)
+      .patch(`/api/admin/bookings/${booking1Id}/issues/${issueId}`)
+      .set(auth(tokens[ADMIN_ID] as string))
+      .send({ status: "investigating" });
+    expect(investigating.status).toBe(200);
+    expect(investigating.body.data.issues[0].status).toBe("investigating");
+
+    const resolved = await request(app)
+      .patch(`/api/admin/bookings/${booking1Id}/issues/${issueId}`)
+      .set(auth(tokens[ADMIN_ID] as string))
+      .send({
+        status: "resolved",
+        resolutionNote: "Details verified by the administrator.",
+      });
+    expect(resolved.status).toBe(200);
+    expect(resolved.body.data.issues[0]).toMatchObject({
+      status: "resolved",
+      resolutionNote: "Details verified by the administrator.",
+    });
+
+    const auditEntry = await collections
+      .auditLogs()
+      .findOne({
+        targetId: booking1Id,
+        action: "booking.issue_updated",
+      });
+    expect(auditEntry).not.toBeNull();
+  });
+
   it("lets admins manage users and roles safely with audit entries", async () => {
     const listCustomers = await request(app)
       .get("/api/admin/users?role=customer&search=Sara")
@@ -1289,6 +1474,26 @@ describe("admin, profiles, notifications and assistant", () => {
       `/api/packages/${corporatePackageId}`
     );
     expect(packageDetail.body.data.manager.name).toBe("Karim Fine Catering");
+
+    const onePixelPng =
+      "data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNk+M9QDwADhgGAWjR9awAAAABJRU5ErkJggg==";
+    const managerImages = await request(app)
+      .patch("/api/profile")
+      .set(auth(tokens[MANAGER_1] as string))
+      .send({
+        businessImage: onePixelPng,
+        image: onePixelPng,
+        businessName: "Karim Fine Catering",
+      });
+    expect(managerImages.status, JSON.stringify(managerImages.body)).toBe(200);
+    expect(managerImages.body.data.managerProfile.image).toBe(onePixelPng);
+    expect(managerImages.body.data.image).toBe(onePixelPng);
+
+    const unsafeBusinessImage = await request(app)
+      .patch("/api/profile")
+      .set(auth(tokens[MANAGER_1] as string))
+      .send({ businessImage: "data:image/svg+xml;base64,PHN2Zz48L3N2Zz4=" });
+    expect(unsafeBusinessImage.status).toBe(422);
 
     const invalid = await request(app)
       .patch("/api/profile")
