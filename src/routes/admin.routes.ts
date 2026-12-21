@@ -44,7 +44,10 @@ import {
   listPackages,
   updatePackage,
 } from "../services/package.service.js";
-import { getPaymentDetail, listPayments } from "../services/payment.service.js";
+import {
+  getAdminPaymentDetail,
+  listPayments,
+} from "../services/payment.service.js";
 import { getProfile, updateProfile } from "../services/profile.service.js";
 import {
   adminUserListQuerySchema,
@@ -449,7 +452,10 @@ adminRouter.get(
 adminRouter.get(
   "/transactions/:id",
   asyncHandler(async (req, res) => {
-    sendData(res, await getPaymentDetail(param(req, "id"), currentUser(req)));
+    sendData(
+      res,
+      await getAdminPaymentDetail(param(req, "id"), currentUser(req))
+    );
   })
 );
 

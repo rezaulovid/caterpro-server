@@ -17,5 +17,14 @@ export const listPaymentsQuerySchema = paginationQuerySchema.extend({
   search: z.string().trim().max(120).optional(),
   managerId: z.string().trim().max(64).optional(),
   bookingId: z.string().trim().max(64).optional(),
+  paymentMethod: z.string().trim().min(1).max(80).optional(),
+  dateFrom: z.coerce.date().optional(),
+  dateTo: z.coerce.date().optional(),
   sort: z.enum(["newest", "oldest", "amount-desc", "amount-asc"]).default("newest"),
-});
+}).refine(
+  ({ dateFrom, dateTo }) => !dateFrom || !dateTo || dateFrom <= dateTo,
+  {
+    path: ["dateTo"],
+    message: "End date must be on or after start date.",
+  }
+);

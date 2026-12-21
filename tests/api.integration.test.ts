@@ -1,4 +1,5 @@
 import { createServer, type Server } from "node:http";
+import { createHash } from "node:crypto";
 import type { AddressInfo } from "node:net";
 import { exportJWK, generateKeyPair, SignJWT } from "jose";
 import { ObjectId } from "mongodb";
@@ -24,6 +25,7 @@ let privateKey: Awaited<ReturnType<typeof generateKeyPair>>["privateKey"];
 
 /** Payment attempts registered by the fake gateway, keyed by tran_id. */
 const initiatedPayments = new Map<string, URLSearchParams>();
+const validationOverrides = new Map<string, Record<string, unknown>>();
 
 const ADMIN_ID = "admin";
 const MANAGER_1 = "manager1";
@@ -48,6 +50,29 @@ let booking5Id = "";
 
 function auth(token: string): { Authorization: string } {
   return { Authorization: `Bearer ${token}` };
+}
+
+function signedIpnPayload(
+  fields: Record<string, string>
+): Record<string, string> {
+  const verifyKeys = Object.keys(fields).sort();
+  const signedFields = new Map(Object.entries(fields));
+  signedFields.set(
+    "store_passwd",
+    createHash("md5")
+      .update(process.env.SSLCOMMERZ_STORE_PASSWORD as string)
+      .digest("hex")
+  );
+  const signatureInput = [...signedFields.entries()]
+    .sort(([left], [right]) => (left < right ? -1 : left > right ? 1 : 0))
+    .map(([key, value]) => `${key[0]}=${value}`)
+    .join("&");
+
+  return {
+    ...fields,
+    verify_key: verifyKeys.join(","),
+    verify_sign: createHash("md5").update(signatureInput).digest("hex"),
+  };
 }
 
 async function signToken(
@@ -214,8 +239,10 @@ beforeAll(async () => {
           status: "VALID",
           val_id: valId,
           tran_id: tranId,
+          bank_tran_id: `BANK-${tranId}`,
           amount: params.get("total_amount"),
           currency: params.get("currency"),
+          ...validationOverrides.get(valId),
         })
       );
       return;
@@ -904,6 +931,8 @@ describe("payments, server-side verification and analytics", () => {
 
     expect(initiate.status, JSON.stringify(initiate.body)).toBe(201);
     const { transactionId, gatewayUrl, amount, currency } = initiate.body.data;
+    expect(transactionId).toMatch(/^TXN-[0-9A-Z]+$/);
+    expect(transactionId.length).toBeLessThanOrEqual(30);
     expect(amount).toBe(120_000);
     expect(currency).toBe("BDT");
     expect(gatewayUrl).toContain(transactionId);
@@ -923,9 +952,15 @@ describe("payments, server-side verification and analytics", () => {
     const invalidIpn = await request(app)
       .post("/api/payments/ipn")
       .type("form")
-      .send({ tran_id: transactionId, val_id: "val_unknown", status: "VALID" });
+      .send(
+        signedIpnPayload({
+          tran_id: transactionId,
+          val_id: "val_unknown",
+          status: "VALID",
+        })
+      );
     expect(invalidIpn.status).toBe(200);
-    expect(invalidIpn.text).toBe("OK");
+    expect(invalidIpn.text).toBe("VALID");
 
     const afterFailure = await request(app)
       .get(`/api/bookings/${booking1Id}`)
@@ -944,6 +979,21 @@ describe("payments, server-side verification and analytics", () => {
       .get(`/api/payments/${history.body.data[0].id}`)
       .set(auth(tokens[CUSTOMER_2] as string));
     expect(otherCustomer.status).toBe(403);
+
+    const awaiting = await request(app)
+      .get("/api/admin/awaiting-payments")
+      .set(auth(tokens[ADMIN_ID] as string));
+    expect(awaiting.status).toBe(200);
+    expect(
+      awaiting.body.data.some(
+        (booking: { id: string }) => booking.id === booking1Id
+      )
+    ).toBe(true);
+
+    const customerAdminRoute = await request(app)
+      .get("/api/admin/awaiting-payments")
+      .set(auth(tokens[CUSTOMER_1] as string));
+    expect(customerAdminRoute.status).toBe(403);
   });
 
   it("verifies the gateway response server-side and prevents duplicate successful payments", async () => {
@@ -954,12 +1004,24 @@ describe("payments, server-side verification and analytics", () => {
     expect(retry.status).toBe(201);
     const transactionId = retry.body.data.transactionId as string;
 
-    const ipn = await request(app).post("/api/payments/ipn").type("form").send({
-      tran_id: transactionId,
-      val_id: `val_${transactionId}`,
-      status: "VALID",
-    });
+    const ipn = await request(app)
+      .post("/api/payments/ipn")
+      .type("form")
+      .send(
+        signedIpnPayload({
+          tran_id: transactionId,
+          val_id: `val_${transactionId}`,
+          status: "VALID",
+          amount: "120000.00",
+          currency: "BDT",
+        })
+      );
     expect(ipn.status).toBe(200);
+    expect(ipn.text).toBe("VALID");
+    const storedPayment = await collections
+      .transactions()
+      .findOne({ transactionId });
+    expect(storedPayment?.gatewayValidationId).toBe(`val_${transactionId}`);
 
     const paidBooking = await request(app)
       .get(`/api/bookings/${booking1Id}`)
@@ -971,12 +1033,17 @@ describe("payments, server-side verification and analytics", () => {
     const replay = await request(app)
       .post("/api/payments/ipn")
       .type("form")
-      .send({
-        tran_id: transactionId,
-        val_id: `val_${transactionId}`,
-        status: "VALID",
-      });
+      .send(
+        signedIpnPayload({
+          tran_id: transactionId,
+          val_id: `val_${transactionId}`,
+          status: "VALID",
+          amount: "120000.00",
+          currency: "BDT",
+        })
+      );
     expect(replay.status).toBe(200);
+    expect(replay.text).toBe("VALID");
 
     const paidList = await request(app)
       .get("/api/payments?status=Paid")
@@ -995,6 +1062,91 @@ describe("payments, server-side verification and analytics", () => {
       .set(auth(tokens[ADMIN_ID] as string));
     expect(listTransactions.status).toBe(200);
     expect(listTransactions.body.pagination.total).toBe(2);
+
+    const searchQuery = new URLSearchParams({
+      search: transactionId,
+      paymentMethod: "SSLCommerz",
+      dateFrom: "2000-01-01T00:00:00.000Z",
+      dateTo: "2999-12-31T23:59:59.999Z",
+    });
+    const filteredTransactions = await request(app)
+      .get(`/api/admin/transactions?${searchQuery.toString()}`)
+      .set(auth(tokens[ADMIN_ID] as string));
+    expect(filteredTransactions.status).toBe(200);
+    expect(filteredTransactions.body.pagination.total).toBe(1);
+    expect(filteredTransactions.body.data[0].transactionId).toBe(transactionId);
+
+    const invertedDateRange = new URLSearchParams({
+      dateFrom: "2999-12-31T23:59:59.999Z",
+      dateTo: "2000-01-01T00:00:00.000Z",
+    });
+    const invalidRange = await request(app)
+      .get(`/api/admin/transactions?${invertedDateRange.toString()}`)
+      .set(auth(tokens[ADMIN_ID] as string));
+    expect(invalidRange.status).toBe(422);
+
+    const transactionRow = (
+      listTransactions.body.data as Array<{
+        id: string;
+        transactionId: string;
+      }>
+    ).find((item) => item.transactionId === transactionId);
+    expect(transactionRow).toBeDefined();
+    if (!transactionRow) throw new Error("Paid transaction was not listed.");
+
+    const transactionDetail = await request(app)
+      .get(`/api/admin/transactions/${transactionRow.id}`)
+      .set(auth(tokens[ADMIN_ID] as string));
+    expect(transactionDetail.status).toBe(200);
+    expect(transactionDetail.body.data).toMatchObject({
+      transactionId,
+      customer: { email: "rahim@caterpro.test" },
+      booking: { id: booking1Id, status: "Completed", totalAmount: 120_000 },
+      package: { name: "Wedding Feast", pricePerPerson: 1_200 },
+      gatewayVerification: {
+        result: "Verified",
+        validationId: `val_${transactionId}`,
+        transactionReference: `BANK-${transactionId}`,
+        status: "VALID",
+      },
+    });
+    expect(transactionDetail.body.data.gatewayResponse).toBeUndefined();
+    expect(transactionDetail.body.data.gatewayUrl).toBeUndefined();
+
+    const managerTransactionDetail = await request(app)
+      .get(`/api/admin/transactions/${transactionRow.id}`)
+      .set(auth(tokens[MANAGER_1] as string));
+    expect(managerTransactionDetail.status).toBe(403);
+
+    const summaryBeforeRefund = await request(app)
+      .get("/api/admin/transactions/summary")
+      .set(auth(tokens[ADMIN_ID] as string));
+    const transactionObjectId = new ObjectId(transactionRow.id);
+    await collections.transactions().updateOne(
+      { _id: transactionObjectId },
+      { $set: { status: "Refunded" } }
+    );
+    await collections.bookings().updateOne(
+      { _id: new ObjectId(booking1Id) },
+      { $set: { paymentStatus: "Refunded" } }
+    );
+    const summaryAfterRefund = await request(app)
+      .get("/api/admin/transactions/summary")
+      .set(auth(tokens[ADMIN_ID] as string));
+    expect(summaryAfterRefund.body.data.revenueReceived).toBe(
+      summaryBeforeRefund.body.data.revenueReceived - 120_000
+    );
+    expect(summaryAfterRefund.body.data.refunded.count).toBe(
+      summaryBeforeRefund.body.data.refunded.count + 1
+    );
+    await collections.transactions().updateOne(
+      { _id: transactionObjectId },
+      { $set: { status: "Paid" } }
+    );
+    await collections.bookings().updateOne(
+      { _id: new ObjectId(booking1Id) },
+      { $set: { paymentStatus: "Paid" } }
+    );
   });
 
   it("verifies success callbacks before redirecting and marks the booking Paid", async () => {
@@ -1764,6 +1916,99 @@ describe("public contact inquiries", () => {
       phone: null,
       subject: "Booking question",
       message: "Could you help me?\nMy booking is confirmed.",
+    });
+  });
+
+  describe("strict payment verification", () => {
+    it("rejects mismatched gateway validation and unsigned IPN data", async () => {
+      const created = await createBooking(tokens[CUSTOMER_1] as string, {
+        packageId: corporatePackageId,
+        eventType: "Corporate Workshop",
+        guestCount: 60,
+      });
+      expect(created.status).toBe(201);
+      const bookingId = created.body.data.id as string;
+      await advanceBooking(bookingId, [
+        "accept",
+        "Preparation",
+        "In Progress",
+        "Completed",
+      ]);
+
+      const invalidValidationResponses: Array<Record<string, unknown>> = [
+        { amount: "48001.00" },
+        { tran_id: "" },
+        { val_id: "different-validation-id" },
+        { currency: "" },
+      ];
+
+      for (const override of invalidValidationResponses) {
+        const initiation = await request(app)
+          .post("/api/payments/initiate")
+          .set(auth(tokens[CUSTOMER_1] as string))
+          .send({ bookingId });
+        expect(initiation.status, JSON.stringify(initiation.body)).toBe(201);
+
+        const transactionId = initiation.body.data.transactionId as string;
+        const valId = `val_${transactionId}`;
+        validationOverrides.set(valId, override);
+
+        const ipn = await request(app)
+          .post("/api/payments/ipn")
+          .type("form")
+          .send(
+            signedIpnPayload({
+              tran_id: transactionId,
+              val_id: valId,
+              status: "VALID",
+              amount: "48000.00",
+              currency: "BDT",
+            })
+          );
+        validationOverrides.delete(valId);
+
+        expect(ipn.text).toBe("VALID");
+        const transaction = await collections
+          .transactions()
+          .findOne({ transactionId });
+        expect(transaction?.status).toBe("Failed");
+        const booking = await collections
+          .bookings()
+          .findOne({ _id: new ObjectId(bookingId) });
+        expect(booking?.paymentStatus).toBe("Unpaid");
+      }
+
+      const finalInitiation = await request(app)
+        .post("/api/payments/initiate")
+        .set(auth(tokens[CUSTOMER_1] as string))
+        .send({ bookingId });
+      expect(finalInitiation.status).toBe(201);
+      const transactionId = finalInitiation.body.data.transactionId as string;
+      const valId = `val_${transactionId}`;
+      const forgedIpn = signedIpnPayload({
+        tran_id: transactionId,
+        val_id: valId,
+        status: "FAILED",
+        amount: "48000.00",
+        currency: "BDT",
+      });
+      forgedIpn.verify_sign = "0".repeat(32);
+
+      const rejectedIpn = await request(app)
+        .post("/api/payments/ipn")
+        .type("form")
+        .send(forgedIpn);
+      expect(rejectedIpn.status).toBe(200);
+      expect(rejectedIpn.text).toBe("FAIL");
+
+      const stillPending = await collections
+        .transactions()
+        .findOne({ transactionId });
+      expect(stillPending?.status).toBe("Pending");
+      const bookingAfterForgedIpn = await collections
+        .bookings()
+        .findOne({ _id: new ObjectId(bookingId) });
+      expect(bookingAfterForgedIpn?.paymentStatus).toBe("Pending");
     });
   });
 

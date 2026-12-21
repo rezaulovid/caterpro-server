@@ -202,6 +202,7 @@ export interface TransactionDocument {
   status: TransactionStatus;
   gatewaySessionKey?: string | null;
   gatewayUrl?: string | null;
+  gatewayValidationId?: string | null;
   gatewayResponse?: unknown;
   failureReason?: string | null;
   paidAt?: Date | null;

@@ -1,3 +1,4 @@
+import { createHash, timingSafeEqual } from "node:crypto";
 import { ObjectId, type Filter } from "mongodb";
 import { env } from "../config/env.js";
 import { bookings, transactions, users } from "../db/collections.js";
@@ -9,6 +10,7 @@ import { escapeRegex } from "../lib/text.js";
 import type {
   AuthUser,
   BookingDocument,
+  BookingPackageSnapshot,
   TransactionDocument,
 } from "../types/models.js";
 import type { listPaymentsQuerySchema } from "../validators/payment.js";
@@ -32,6 +34,38 @@ export interface PublicTransaction {
   paidAt: Date | null;
   createdAt: Date;
   updatedAt: Date;
+}
+
+export interface AdminPaymentDetail extends PublicTransaction {
+  customer: PublicTransaction["customer"] & { email: string | null };
+  booking: {
+    id: string;
+    eventType: string;
+    eventDate: Date;
+    location: string;
+    guestCount: number;
+    totalAmount: number;
+    status: BookingDocument["status"];
+    paymentStatus: BookingDocument["paymentStatus"];
+  } | null;
+  package: Pick<
+    BookingPackageSnapshot,
+    | "packageId"
+    | "name"
+    | "description"
+    | "image"
+    | "categoryName"
+    | "categorySlug"
+    | "pricePerPerson"
+    | "minimumGuests"
+  > | null;
+  gatewayVerification: {
+    result: "Verified" | "Pending" | "Not verified";
+    validationId: string | null;
+    transactionReference: string | null;
+    status: string | null;
+    verifiedAt: Date | null;
+  };
 }
 
 export interface InitiatePaymentResult {
@@ -74,6 +108,56 @@ function serializeTransaction(
 
 function isRecord(value: unknown): value is Record<string, unknown> {
   return typeof value === "object" && value !== null && !Array.isArray(value);
+}
+
+function verifyIpnSignature(payload: Record<string, unknown>): boolean {
+  const verifyKeys =
+    typeof payload.verify_key === "string"
+      ? payload.verify_key.split(",").map((key) => key.trim())
+      : [];
+  const signature =
+    typeof payload.verify_sign === "string" ? payload.verify_sign : "";
+  const storePassword = env.payment.storePassword;
+  const signedKeySet = new Set(verifyKeys);
+
+  if (
+    !env.payment.configured ||
+    !storePassword ||
+    verifyKeys.length === 0 ||
+    !signedKeySet.has("tran_id") ||
+    !signedKeySet.has("status") ||
+    verifyKeys.some((key) => !/^[A-Za-z0-9_]+$/.test(key)) ||
+    !/^[\da-f]{32}$/i.test(signature)
+  ) {
+    return false;
+  }
+
+  const signedFields = new Map<string, string>();
+  for (const key of new Set(verifyKeys)) {
+    const value = payload[key];
+    if (
+      typeof value !== "string" &&
+      typeof value !== "number" &&
+      typeof value !== "boolean"
+    ) {
+      return false;
+    }
+    signedFields.set(key, String(value));
+  }
+
+  signedFields.set(
+    "store_passwd",
+    createHash("md5").update(storePassword).digest("hex")
+  );
+
+  const signatureInput = [...signedFields.entries()]
+    .sort(([left], [right]) => (left < right ? -1 : left > right ? 1 : 0))
+    .map(([key, value]) => `${key[0]}=${value}`)
+    .join("&");
+  const expected = createHash("md5").update(signatureInput).digest();
+  const received = Buffer.from(signature, "hex");
+
+  return received.length === expected.length && timingSafeEqual(received, expected);
 }
 
 async function postForm(
@@ -191,9 +275,10 @@ async function validateWithGateway(
 
   const status = String(payload.status ?? "").toUpperCase();
   const validStatus = status === "VALID" || status === "VALIDATED";
-  const returnedAmount = Number(payload.amount ?? 0);
+  const returnedAmount = Number(payload.amount);
   const returnedCurrency = String(payload.currency ?? "").toUpperCase();
   const returnedTransaction = String(payload.tran_id ?? "");
+  const returnedValidationId = String(payload.val_id ?? "");
 
   if (!validStatus) {
     return {
@@ -203,7 +288,7 @@ async function validateWithGateway(
     };
   }
 
-  if (returnedTransaction && returnedTransaction !== transaction.transactionId) {
+  if (returnedTransaction !== transaction.transactionId) {
     return {
       valid: false,
       reason: "Gateway transaction id did not match the payment attempt.",
@@ -211,19 +296,27 @@ async function validateWithGateway(
     };
   }
 
-  if (
-    Number.isFinite(returnedAmount) &&
-    returnedAmount + 0.01 < transaction.amount
-  ) {
+  if (returnedValidationId !== valId) {
     return {
       valid: false,
-      reason: "The verified amount is lower than the booking total.",
+      reason: "Gateway validation id did not match the payment attempt.",
       payload,
     };
   }
 
   if (
-    returnedCurrency &&
+    !Number.isFinite(returnedAmount) ||
+    Math.round(returnedAmount * 100) !== Math.round(transaction.amount * 100)
+  ) {
+    return {
+      valid: false,
+      reason: "The verified amount does not match the booking total.",
+      payload,
+    };
+  }
+
+  if (
+    !returnedCurrency ||
     returnedCurrency !== transaction.currency.toUpperCase()
   ) {
     return {
@@ -276,6 +369,10 @@ async function markTransactionPaid(
           status: "Paid",
           paidAt: now,
           failureReason: null,
+          gatewayValidationId:
+            typeof gatewayResponse.val_id === "string"
+              ? gatewayResponse.val_id
+              : null,
           gatewayResponse,
           updatedAt: now,
         },
@@ -394,6 +491,7 @@ export async function initiatePayment(
     status: "Pending",
     gatewaySessionKey: null,
     gatewayUrl: null,
+    gatewayValidationId: null,
     gatewayResponse: null,
     failureReason: null,
     paidAt: null,
@@ -447,10 +545,23 @@ export async function initiatePayment(
   }
 
   const gatewayStatus = String(gatewayResponse.status ?? "").toUpperCase();
-  const gatewayUrl =
-    typeof gatewayResponse.GatewayPageURL === "string"
-      ? gatewayResponse.GatewayPageURL
-      : null;
+  let gatewayUrl: string | null = null;
+  if (typeof gatewayResponse.GatewayPageURL === "string") {
+    try {
+      const candidate = new URL(gatewayResponse.GatewayPageURL);
+      const configuredOrigin = new URL(gatewayBaseUrl()).origin;
+      if (
+        candidate.origin === configuredOrigin &&
+        !candidate.username &&
+        !candidate.password &&
+        (!env.isProduction || candidate.protocol === "https:")
+      ) {
+        gatewayUrl = candidate.toString();
+      }
+    } catch {
+      gatewayUrl = null;
+    }
+  }
 
   if (gatewayStatus !== "SUCCESS" || !gatewayUrl) {
     const reason =
@@ -495,10 +606,19 @@ export interface IpnResult {
   reason: string;
 }
 
-/** Handles SSLCommerz IPN. The route always responds 200 so retries stop. */
+/** Handles SSLCommerz IPN after signature and server-side validation. */
 export async function handleIpn(
   payload: Record<string, unknown>
 ): Promise<IpnResult> {
+  if (!verifyIpnSignature(payload)) {
+    return {
+      processed: false,
+      paid: false,
+      duplicate: false,
+      reason: "Invalid IPN signature.",
+    };
+  }
+
   const transactionId =
     typeof payload.tran_id === "string" ? payload.tran_id : null;
   const valId = typeof payload.val_id === "string" ? payload.val_id : null;
@@ -672,8 +792,15 @@ export async function listPayments(
   }
 
   if (query.status) filter.status = query.status;
+  if (query.paymentMethod) filter.paymentMethod = query.paymentMethod;
   if (query.bookingId) {
     filter.bookingId = toObjectId(query.bookingId, "booking id");
+  }
+  if (query.dateFrom || query.dateTo) {
+    const createdAt: { $gte?: Date; $lte?: Date } = {};
+    if (query.dateFrom) createdAt.$gte = query.dateFrom;
+    if (query.dateTo) createdAt.$lte = query.dateTo;
+    filter.createdAt = createdAt;
   }
 
   if (query.search) {
@@ -741,6 +868,82 @@ export async function getPaymentDetail(
     doc,
     packageNames.get(doc.bookingId.toHexString()) ?? null
   );
+}
+
+/** Admin-only transaction detail with an allowlisted gateway verification view. */
+export async function getAdminPaymentDetail(
+  id: string,
+  user: AuthUser
+): Promise<AdminPaymentDetail> {
+  if (user.role !== "admin") {
+    throw ApiError.forbidden("Only administrators can view admin transaction details.");
+  }
+
+  const doc = await transactions().findOne({
+    _id: toObjectId(id, "transaction id"),
+  });
+  if (!doc) throw ApiError.notFound("Transaction not found.");
+
+  const booking = await bookings().findOne({ _id: doc.bookingId });
+  const packageSnapshot = booking?.packageSnapshot ?? null;
+  const gatewayResponse = isRecord(doc.gatewayResponse)
+    ? doc.gatewayResponse
+    : {};
+  const isVerified =
+    (doc.status === "Paid" || doc.status === "Refunded") &&
+    typeof doc.gatewayValidationId === "string" &&
+    doc.gatewayValidationId.length > 0;
+  const packageName = packageSnapshot?.name ?? null;
+
+  return {
+    ...serializeTransaction(doc, packageName),
+    customer: {
+      id: doc.customerId,
+      name: doc.customerName,
+      email: booking?.customerEmail ?? null,
+    },
+    booking: booking
+      ? {
+          id: booking._id.toHexString(),
+          eventType: booking.eventType,
+          eventDate: booking.eventDate,
+          location: booking.location,
+          guestCount: booking.guestCount,
+          totalAmount: booking.totalAmount,
+          status: booking.status,
+          paymentStatus: booking.paymentStatus,
+        }
+      : null,
+    package: packageSnapshot
+      ? {
+          packageId: packageSnapshot.packageId,
+          name: packageSnapshot.name,
+          description: packageSnapshot.description,
+          image: packageSnapshot.image,
+          categoryName: packageSnapshot.categoryName,
+          categorySlug: packageSnapshot.categorySlug,
+          pricePerPerson: packageSnapshot.pricePerPerson,
+          minimumGuests: packageSnapshot.minimumGuests,
+        }
+      : null,
+    gatewayVerification: {
+      result: isVerified
+        ? "Verified"
+        : doc.status === "Pending"
+          ? "Pending"
+          : "Not verified",
+      validationId: isVerified ? doc.gatewayValidationId ?? null : null,
+      transactionReference:
+        isVerified && typeof gatewayResponse.bank_tran_id === "string"
+          ? gatewayResponse.bank_tran_id
+          : null,
+      status:
+        isVerified && typeof gatewayResponse.status === "string"
+          ? gatewayResponse.status
+          : null,
+      verifiedAt: isVerified ? doc.paidAt ?? null : null,
+    },
+  };
 }
 
 /**

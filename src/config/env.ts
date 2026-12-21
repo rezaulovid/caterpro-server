@@ -33,8 +33,13 @@ const envSchema = z.object({
   MONGODB_URI: z.string().min(1, "MONGODB_URI is required"),
   MONGODB_DB: z.string().min(1).default("caterpro"),
 
-  CLIENT_ORIGIN: z.string().min(1).default("http://localhost:3000"),
-  API_PUBLIC_URL: z.string().url().default("http://localhost:5000"),
+  CLIENT_ORIGIN: z.preprocess(
+    blankToUndefined,
+    z.string().min(1).optional()
+  ),
+  CLIENT_URL: z.preprocess(blankToUndefined, z.string().min(1).optional()),
+  API_PUBLIC_URL: optionalUrl,
+  API_BASE_URL: optionalUrl,
 
   BETTER_AUTH_URL: z.string().url().default("http://localhost:3000"),
   BETTER_AUTH_JWKS_URL: optionalUrl,
@@ -75,6 +80,10 @@ if (!parsed.success) {
 }
 
 const raw = parsed.data;
+const clientOrigin =
+  raw.CLIENT_ORIGIN ?? raw.CLIENT_URL ?? "http://localhost:3000";
+const apiPublicUrl =
+  raw.API_PUBLIC_URL ?? raw.API_BASE_URL ?? "http://localhost:5000";
 
 function normaliseOrigin(origin: string): string {
   return origin.trim().replace(/\/+$/, "");
@@ -88,10 +97,10 @@ export const env = {
   mongodbUri: raw.MONGODB_URI,
   mongodbDb: raw.MONGODB_DB,
 
-  clientOrigins: raw.CLIENT_ORIGIN.split(",")
+  clientOrigins: clientOrigin.split(",")
     .map(normaliseOrigin)
     .filter(Boolean),
-  apiPublicUrl: normaliseOrigin(raw.API_PUBLIC_URL),
+  apiPublicUrl: normaliseOrigin(apiPublicUrl),
 
   betterAuth: {
     baseUrl: normaliseOrigin(raw.BETTER_AUTH_URL),

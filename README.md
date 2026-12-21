@@ -63,8 +63,8 @@ Copy `.env.example` to `.env`. Blank optional values (for example `GEMINI_API_KE
 | `PORT` | no | `5000` | API port |
 | `MONGODB_URI` | **yes** | — | MongoDB connection string |
 | `MONGODB_DB` | no | `caterpro` | Shared with the client |
-| `CLIENT_ORIGIN` | no | `http://localhost:3000` | Comma-separated allowed browser origins |
-| `API_PUBLIC_URL` | no | `http://localhost:5000` | Public API origin used to build SSLCommerz IPN/callback URLs |
+| `CLIENT_ORIGIN` | no | `http://localhost:3000` | Comma-separated allowed browser origins; falls back to `CLIENT_URL` |
+| `API_PUBLIC_URL` | no | `http://localhost:5000` | Public API origin used to build SSLCommerz IPN/callback URLs; falls back to `API_BASE_URL` |
 | `BETTER_AUTH_URL` | no | `http://localhost:3000` | BetterAuth origin; JWKS is `${BETTER_AUTH_URL}/api/auth/jwks` |
 | `BETTER_AUTH_JWKS_URL` | no | derived | Override only for non-standard JWKS hosting |
 | `BETTER_AUTH_JWT_ISSUER` | no | `BETTER_AUTH_URL` | Expected `iss`; BetterAuth's JWT plugin default |
@@ -260,12 +260,18 @@ Public visibility requires `status: "published"`, `isVisible: true` and an activ
 | Method | Path | Access | Notes |
 | --- | --- | --- | --- |
 | POST | `/api/payments/initiate` | Customer | `{ bookingId }`; only own `Completed` booking with `paymentStatus !== "Paid"`; returns gateway redirect URL and transaction id |
-| GET | `/api/payments` | Authenticated | Customers see their own, managers payments for their bookings, admins all. Filters: `status`, `search`, `managerId`, `bookingId`, `sort`, `page`, `limit` |
+| GET | `/api/payments` | Authenticated | Customers see their own, managers payments for their bookings, admins all. Filters: `status`, `search`, `managerId`, `bookingId`, `paymentMethod`, `dateFrom`, `dateTo`, `sort`, `page`, `limit` |
 | GET | `/api/payments/:id` | Owner / related manager / Admin | Transaction detail |
-| POST | `/api/payments/ipn` | SSLCommerz | Server-to-server IPN; always acknowledges with `200 OK` after logging |
+| POST | `/api/payments/ipn` | SSLCommerz | Server-to-server IPN; validates the signed payload and acknowledges with `VALID` or `FAIL` |
 | ALL | `/api/payments/callback/success` | Browser from gateway | Validates `val_id` server-side, then redirects to `CLIENT_PAYMENT_SUCCESS_URL` |
 | ALL | `/api/payments/callback/fail` | Browser from gateway | Redirects to `CLIENT_PAYMENT_FAIL_URL` |
 | ALL | `/api/payments/callback/cancel` | Browser from gateway | Redirects to `CLIENT_PAYMENT_CANCEL_URL` |
+| GET | `/api/admin/transactions/summary` | Admin | Transaction counts and amounts by status; received revenue excludes records in `Refunded` status |
+| GET | `/api/admin/transactions` | Admin | Paginated transaction listing with status, method, date-range, manager and text-search filters |
+| GET | `/api/admin/transactions/:id` | Admin | Booking/package detail and allowlisted gateway verification fields; raw gateway payloads and checkout secrets are not returned |
+| GET | `/api/admin/awaiting-payments` | Admin | Completed bookings whose payment status is not `Paid` |
+
+Refunds are not integrated with the current gateway service. The admin dashboard does not expose a refund action or manually mutate transaction status; refunds must not be represented as complete without a gateway-verified refund flow.
 
 Gateway URLs registered with SSLCommerz during initiation:
 
@@ -276,10 +282,12 @@ Gateway URLs registered with SSLCommerz during initiation:
 
 Server-side verification and idempotency:
 
-- Only the gateway's validator endpoint (`/validator/api/validationserverAPI.php`) can mark a transaction `Paid`; the IPN/callback payload (amount, status) is never trusted on its own. Verification requires a `VALID`/`VALIDATED` gateway status, a matching `tran_id`, a returned currency matching the stored transaction, and a returned amount that is not below the booking total.
+- Only the gateway's validator endpoint (`/validator/api/validationserverAPI.php`) can mark a transaction `Paid`; the IPN/callback payload is never trusted on its own. Verification requires a valid IPN signature (for IPNs), a `VALID`/`VALIDATED` gateway status, matching `tran_id` and `val_id`, an exact amount match to the stored booking total, and the expected currency.
 - A transaction starts `Pending`; validation moves it to `Paid`/`Failed`. Booking `paymentStatus` reflects the latest attempt (`Pending`, then `Paid`/`Failed`).
-- A partial unique index allows at most one `Paid` transaction per booking. Repeated IPN/callbacks are idempotent; a new attempt is blocked once the booking is `Paid`, and duplicate successful notifications mark later attempts `Failed` rather than double-charging.
+- Transaction IDs use cryptographic randomness and have a unique index. The gateway validation ID is stored with a verified payment.
+- A partial unique index allows at most one `Paid` transaction per booking. Repeated IPN/callbacks are idempotent; a new attempt is blocked once the booking is `Paid`, and duplicate successful notifications mark later attempts `Failed` and flag possible refunds.
 - Payment initiation returns `503` while `SSLCOMMERZ_STORE_ID`/`SSLCOMMERZ_STORE_PASSWORD` are not configured.
+- Development should use sandbox credentials with `SSLCOMMERZ_IS_LIVE=false`; production callback/IPN URLs must be publicly reachable over HTTPS.
 - Optional `SSLCOMMERZ_BASE_URL` overrides the sandbox/live origin for local mocks or proxies; production should leave it unset.
 
 ### Reviews
@@ -435,7 +443,7 @@ The integration suite (`tests/api.integration.test.ts`) runs against **mongodb-m
 - admin user/manager management, profile updates, notifications, assistant error paths
 - BetterAuth role compatibility (`catering_manager`), JWT issuer/audience verification, and promotion persistence
 
-Current status: **27 tests passing** (`npm run typecheck`, `npm run lint`, `npm run build`, `npm test`).
+Current status: **37 tests passing** (`npm test`); backend typecheck and production compilation also pass.
 
 ---
 

@@ -1,3 +1,4 @@
+import { randomBytes } from "node:crypto";
 import { ObjectId } from "mongodb";
 import { ApiError } from "./http.js";
 
@@ -23,9 +24,10 @@ export function generateBookingNumber(): string {
 
 /** Builds a unique transaction id for a single payment attempt. */
 export function generateTransactionId(): string {
-  const time = Date.now().toString(36).toUpperCase();
-  const random = Math.random().toString(36).slice(2, 8).toUpperCase();
-  return `TXN-${time}-${random}`;
+  const random = BigInt(`0x${randomBytes(16).toString("hex")}`)
+    .toString(36)
+    .toUpperCase();
+  return `TXN-${random}`;
 }
 
 /** Creates a stable id for an embedded menu item. */

@@ -55,7 +55,7 @@ paymentRouter.get(
 
 /**
  * SSLCommerz IPN endpoint. No user session is involved; trust comes only
- * from server-side validation against the gateway.
+ * from the signed notification and server-side validation against the gateway.
  */
 paymentRouter.post(
   "/ipn",
@@ -67,13 +67,14 @@ paymentRouter.post(
       console.info(
         `[payments] IPN ${result.processed ? "processed" : "ignored"}: ${result.reason}`
       );
+      res
+        .status(200)
+        .type("text/plain")
+        .send(result.processed ? "VALID" : "FAIL");
     } catch (error) {
-      // Always acknowledge so the gateway does not retry indefinitely; the
-      // error is logged for investigation.
       console.error("[payments] IPN handling error:", error);
+      res.status(500).type("text/plain").send("FAIL");
     }
-
-    res.status(200).type("text/plain").send("OK");
   })
 );
 
