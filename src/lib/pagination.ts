@@ -1,7 +1,9 @@
 export interface Pagination {
   page: number;
+  currentPage: number;
   limit: number;
   total: number;
+  totalItems: number;
   totalPages: number;
 }
 
@@ -21,10 +23,13 @@ export function buildPagination(
   limit: number,
   total: number
 ): Pagination {
+  const totalPages = total === 0 ? 0 : Math.ceil(total / limit);
   return {
     page,
+    currentPage: page,
     limit,
     total,
-    totalPages: total === 0 ? 0 : Math.ceil(total / limit),
+    totalItems: total,
+    totalPages,
   };
 }

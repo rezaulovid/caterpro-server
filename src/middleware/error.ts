@@ -1,5 +1,8 @@
 import type { NextFunction, Request, Response } from "express";
-import { MongoServerError } from "mongodb";
+import {
+  MongoServerError,
+  MongoServerSelectionError,
+} from "mongodb";
 import { ApiError } from "../lib/http.js";
 
 export function notFoundHandler(
@@ -27,6 +30,20 @@ export function errorHandler(
     return;
   }
 
+  if (
+    error instanceof SyntaxError &&
+    "body" in (error as { body?: unknown })
+  ) {
+    res.status(400).json({
+      success: false,
+      error: {
+        message: "The request body contains invalid JSON.",
+        code: "INVALID_JSON",
+      },
+    });
+    return;
+  }
+
   if (error instanceof ApiError) {
     res.status(error.status).json({
       success: false,
@@ -45,6 +62,17 @@ export function errorHandler(
       error: {
         message: "That record already exists.",
         code: "DUPLICATE_KEY",
+      },
+    });
+    return;
+  }
+
+  if (error instanceof MongoServerSelectionError) {
+    res.status(503).json({
+      success: false,
+      error: {
+        message: "The database is temporarily unavailable.",
+        code: "DATABASE_UNAVAILABLE",
       },
     });
     return;

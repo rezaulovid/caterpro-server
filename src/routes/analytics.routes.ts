@@ -15,6 +15,8 @@ import {
   getMonthlyRevenue,
   getPopularPackages,
   getStatusDistribution,
+  getAdminTransactionSummary,
+  getManagerTransactionSummary,
 } from "../services/analytics.service.js";
 
 export const analyticsRouter = Router();
@@ -71,6 +73,32 @@ analyticsRouter.get(
   })
 );
 
+analyticsRouter.get(
+  "/manager/popular-packages",
+  requireRole("manager"),
+  asyncHandler(async (req, res) => {
+    const query = parseInput(popularQuerySchema, req.query);
+    sendData(
+      res,
+      await getPopularPackages(
+        { managerId: currentUser(req).id },
+        query.limit
+      )
+    );
+  })
+);
+
+analyticsRouter.get(
+  "/manager/awaiting-payments",
+  requireRole("manager"),
+  asyncHandler(async (req, res) => {
+    sendData(
+      res,
+      await getManagerTransactionSummary(currentUser(req).id)
+    );
+  })
+);
+
 // ----- Admin --------------------------------------------------------------
 
 analyticsRouter.get(
@@ -113,5 +141,13 @@ analyticsRouter.get(
   asyncHandler(async (req, res) => {
     const query = parseInput(popularQuerySchema, req.query);
     sendData(res, await getBookingsPerManager(query.limit));
+  })
+);
+
+analyticsRouter.get(
+  "/admin/awaiting-payments",
+  requireRole("admin"),
+  asyncHandler(async (_req, res) => {
+    sendData(res, await getAdminTransactionSummary());
   })
 );

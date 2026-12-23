@@ -512,6 +512,24 @@ describe("health and public catalogue", () => {
 });
 
 describe("backend-driven package search, filters, sorting and pagination", () => {
+  it("rejects an inverted price range", async () => {
+    const response = await request(app).get(
+      "/api/packages?minPrice=10000&maxPrice=1000"
+    );
+    expect(response.status).toBe(422);
+  });
+
+  it("accepts challenge sort aliases and pagination compatibility fields", async () => {
+    const response = await request(app).get(
+      "/api/packages?sort=price_asc&page=1&limit=2"
+    );
+    expect(response.status).toBe(200);
+    expect(response.body.pagination.currentPage).toBe(1);
+    expect(response.body.pagination.totalItems).toBe(
+      response.body.pagination.total
+    );
+  });
+
   it("searches by name", async () => {
     const response = await request(app).get("/api/packages?search=Feast");
     expect(response.status).toBe(200);
@@ -644,6 +662,67 @@ describe("booking lifecycle and business rules", () => {
       canDecide: false,
     });
     booking1Id = booking.id as string;
+  });
+
+  it("lists bookings at the mounted API path with role-scoped results", async () => {
+    const missingApiPrefix = await request(app)
+      .get("/bookings")
+      .set(auth(tokens[CUSTOMER_1] as string));
+    expect(missingApiPrefix.status).toBe(404);
+    expect(missingApiPrefix.body.error.code).toBe("ROUTE_NOT_FOUND");
+
+    const unauthenticated = await request(app).get("/api/bookings");
+    expect(unauthenticated.status).toBe(401);
+
+    const customer = await request(app)
+      .get("/api/bookings?page=1&limit=1")
+      .set(auth(tokens[CUSTOMER_1] as string));
+    expect(customer.status).toBe(200);
+    expect(customer.body).toMatchObject({
+      success: true,
+      pagination: { page: 1, limit: 1, total: 1, totalPages: 1 },
+    });
+    expect(customer.body.data).toHaveLength(1);
+    expect(customer.body.data[0]).toMatchObject({
+      id: booking1Id,
+      customer: {
+        id: userIds[CUSTOMER_1],
+        name: "Rahim Customer",
+        email: "rahim@caterpro.test",
+      },
+      package: { name: "Wedding Feast" },
+      guestCount: 100,
+      totalAmount: 120_000,
+      paymentStatus: "Unpaid",
+    });
+
+    const otherCustomer = await request(app)
+      .get("/api/bookings")
+      .set(auth(tokens[CUSTOMER_2] as string));
+    expect(otherCustomer.status).toBe(200);
+    expect(otherCustomer.body.data).toEqual([]);
+
+    const manager = await request(app)
+      .get("/api/bookings")
+      .set(auth(tokens[MANAGER_1] as string));
+    expect(manager.status).toBe(200);
+    expect(manager.body.data.map((booking: { id: string }) => booking.id)).toContain(
+      booking1Id
+    );
+
+    const otherManager = await request(app)
+      .get("/api/bookings")
+      .set(auth(tokens[MANAGER_2] as string));
+    expect(otherManager.status).toBe(200);
+    expect(otherManager.body.data).toEqual([]);
+
+    const admin = await request(app)
+      .get("/api/bookings")
+      .set(auth(tokens[ADMIN_ID] as string));
+    expect(admin.status).toBe(200);
+    expect(admin.body.data.map((booking: { id: string }) => booking.id)).toContain(
+      booking1Id
+    );
   });
 
   it("rejects incomplete, past-dated and below-minimum bookings", async () => {
@@ -1308,6 +1387,12 @@ describe("payments, server-side verification and analytics", () => {
         0
       )
     ).toBe(168_000);
+
+    const adminAwaiting = await request(app)
+      .get("/api/analytics/admin/awaiting-payments")
+      .set(auth(tokens[ADMIN_ID] as string));
+    expect(adminAwaiting.status).toBe(200);
+    expect(adminAwaiting.body.data.awaitingPayment.count).toBe(1);
 
     const forbidden = await request(app)
       .get("/api/analytics/admin/overview")

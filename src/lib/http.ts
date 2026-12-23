@@ -98,10 +98,20 @@ export function sendList<T>(
   data: T[],
   pagination: {
     page: number;
+    currentPage?: number;
     limit: number;
     total: number;
+    totalItems?: number;
     totalPages: number;
   }
 ): void {
-  res.status(200).json({ success: true, data, pagination });
+  res.status(200).json({
+    success: true,
+    data,
+    pagination: {
+      ...pagination,
+      currentPage: pagination.currentPage ?? pagination.page,
+      totalItems: pagination.totalItems ?? pagination.total,
+    },
+  });
 }

@@ -12,6 +12,7 @@
     "typecheck": "tsc --noEmit && tsc -p tsconfig.test.json",
     "lint": "eslint .",
     "test": "vitest run",
+    "test": "vitest run",
     "seed": "tsx src/scripts/seed.ts"
   },
   "engines": {

@@ -71,7 +71,23 @@ export const listPackagesQuerySchema = paginationQuerySchema.extend({
   category: z.string().trim().max(120).optional(),
   minPrice: z.coerce.number().min(0).optional(),
   maxPrice: z.coerce.number().min(0).optional(),
-  sort: z.enum(["price-asc", "price-desc", "newest", "name"]).default("newest"),
+  sort: z
+    .enum([
+      "price-asc",
+      "price-desc",
+      "price_asc",
+      "price_desc",
+      "low",
+      "high",
+      "newest",
+      "name",
+    ])
+    .default("newest")
+    .transform((value) => {
+      if (value === "price_asc" || value === "low") return "price-asc";
+      if (value === "price_desc" || value === "high") return "price-desc";
+      return value;
+    }),
   featured: z
     .enum(["true", "false"])
     .optional()
@@ -84,7 +100,16 @@ export const listPackagesQuerySchema = paginationQuerySchema.extend({
   /** Admin moderation filters (ignored unless `includeHidden=true`). */
   visibility: z.enum(["visible", "hidden"]).optional(),
   status: z.enum(["draft", "published", "archived"]).optional(),
-});
+}).refine(
+  ({ minPrice, maxPrice }) =>
+    minPrice === undefined ||
+    maxPrice === undefined ||
+    minPrice <= maxPrice,
+  {
+    path: ["maxPrice"],
+    message: "Maximum price must be greater than or equal to minimum price.",
+  }
+);
 
 export type CreatePackageInput = z.infer<typeof createPackageSchema>;
 export type UpdatePackageInput = z.infer<typeof updatePackageSchema>;
