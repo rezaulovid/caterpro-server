@@ -220,10 +220,15 @@ export async function getMonthlyRevenue(
   const rows = await transactions()
     .aggregate<MonthlyRevenueRow>([
       {
+        $set: {
+          effectivePaidAt: { $ifNull: ["$paidAt", "$createdAt"] },
+        },
+      },
+      {
         $match: {
           ...match,
           status: "Paid",
-          paidAt: { $gte: start },
+          effectivePaidAt: { $gte: start },
         },
       },
       {
@@ -231,7 +236,7 @@ export async function getMonthlyRevenue(
           _id: {
             $dateToString: {
               format: "%Y-%m",
-              date: { $ifNull: ["$paidAt", "$createdAt"] },
+              date: "$effectivePaidAt",
             },
           },
           revenue: { $sum: "$amount" },

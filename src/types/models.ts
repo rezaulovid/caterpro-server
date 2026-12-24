@@ -206,6 +206,10 @@ export interface TransactionDocument {
   gatewayResponse?: unknown;
   failureReason?: string | null;
   paidAt?: Date | null;
+  refundStatus?: "not_requested" | "requested" | "verified";
+  refundReference?: string | null;
+  refundRequestedAt?: Date | null;
+  refundVerifiedAt?: Date | null;
   createdAt: Date;
   updatedAt: Date;
 }

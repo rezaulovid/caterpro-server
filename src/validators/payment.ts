@@ -12,6 +12,16 @@ export const initiatePaymentSchema = z.object({
   bookingId: objectIdSchema,
 });
 
+export const refundPaymentSchema = z.object({
+  gatewayRefundReference: z
+    .string()
+    .trim()
+    .min(6)
+    .max(128)
+    .optional(),
+  reason: z.string().trim().min(3).max(500),
+});
+
 export const listPaymentsQuerySchema = paginationQuerySchema.extend({
   status: z.enum(TRANSACTION_STATUS_VALUES).optional(),
   search: z.string().trim().max(120).optional(),

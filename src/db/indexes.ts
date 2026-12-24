@@ -62,6 +62,7 @@ export async function ensureIndexes(): Promise<void> {
       { key: { customerId: 1, createdAt: -1 }, name: "transaction_customer" },
       { key: { managerId: 1, createdAt: -1 }, name: "transaction_manager" },
       { key: { status: 1 }, name: "transaction_status" },
+      { key: { refundStatus: 1 }, name: "transaction_refund_status" },
       {
         key: { bookingId: 1 },
         name: "transaction_one_paid_per_booking",

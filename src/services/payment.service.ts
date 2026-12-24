@@ -2,9 +2,11 @@ import { createHash, timingSafeEqual } from "node:crypto";
 import { ObjectId, type Filter } from "mongodb";
 import { env } from "../config/env.js";
 import { bookings, transactions, users } from "../db/collections.js";
+import { getMongoClient } from "../db/mongo.js";
 import { ApiError } from "../lib/http.js";
 import { generateTransactionId, toObjectId } from "../lib/ids.js";
 import { notifyUser } from "../lib/notifications.js";
+import { recordAudit } from "../lib/audit.js";
 import { buildPagination, getPagination } from "../lib/pagination.js";
 import { escapeRegex } from "../lib/text.js";
 import type {
@@ -76,11 +78,39 @@ export interface InitiatePaymentResult {
 }
 
 function gatewayBaseUrl(): string {
-  if (env.payment.gatewayBaseUrl) return env.payment.gatewayBaseUrl;
+  const baseUrl =
+    env.payment.gatewayBaseUrl ??
+    (env.payment.isLive
+      ? "https://securepay.sslcommerz.com"
+      : "https://sandbox.sslcommerz.com");
+  const url = new URL(baseUrl);
 
-  return env.payment.isLive
-    ? "https://securepay.sslcommerz.com"
-    : "https://sandbox.sslcommerz.com";
+  if (
+    env.isProduction &&
+    (url.protocol !== "https:" ||
+      !["securepay.sslcommerz.com", "sandbox.sslcommerz.com"].includes(
+        url.hostname
+      ))
+  ) {
+    throw new ApiError(
+      503,
+      "The payment gateway configuration is not allowed in production.",
+      { code: "PAYMENT_CONFIGURATION_ERROR" }
+    );
+  }
+
+  if (
+    env.isProduction &&
+    (url.username || url.password)
+  ) {
+    throw new ApiError(
+      503,
+      "The payment gateway configuration is not allowed in production.",
+      { code: "PAYMENT_CONFIGURATION_ERROR" }
+    );
+  }
+
+  return url.origin;
 }
 
 function serializeTransaction(
@@ -334,12 +364,41 @@ interface MarkPaidResult {
   duplicate: boolean;
 }
 
+function isTransactionUnsupported(error: unknown): boolean {
+  const record = error as {
+    code?: number;
+    codeName?: string;
+    message?: string;
+    originalError?: unknown;
+  };
+  if (record.code === 20 || record.codeName === "IllegalOperation") return true;
+  if (
+    typeof record.message === "string" &&
+    /transaction numbers|retryable writes|does not support transactions/i.test(
+      record.message
+    )
+  ) {
+    return true;
+  }
+  return record.originalError
+    ? isTransactionUnsupported(record.originalError)
+    : false;
+}
+
 async function markTransactionPaid(
   transaction: TransactionDocument & { _id: ObjectId },
   gatewayResponse: Record<string, unknown>
 ): Promise<MarkPaidResult> {
   if (transaction.status === "Paid") {
+    await markBookingPaymentStatus(transaction.bookingId, "Paid");
     return { paid: true, duplicate: false };
+  }
+  if (transaction.status !== "Pending") {
+    await failPendingTransaction(
+      transaction,
+      "An old or superseded gateway session cannot mark this payment paid."
+    );
+    return { paid: false, duplicate: false };
   }
 
   const existingPaid = await transactions().findOne({
@@ -349,6 +408,7 @@ async function markTransactionPaid(
 
   if (existingPaid) {
     if (existingPaid.transactionId === transaction.transactionId) {
+      await markBookingPaymentStatus(transaction.bookingId, "Paid");
       return { paid: true, duplicate: false };
     }
 
@@ -361,31 +421,67 @@ async function markTransactionPaid(
 
   const now = new Date();
 
-  try {
-    const updated = await transactions().findOneAndUpdate(
-      { _id: transaction._id, status: { $ne: "Paid" } },
-      {
-        $set: {
-          status: "Paid",
-          paidAt: now,
-          failureReason: null,
-          gatewayValidationId:
-            typeof gatewayResponse.val_id === "string"
-              ? gatewayResponse.val_id
-              : null,
-          gatewayResponse,
-          updatedAt: now,
-        },
-      },
-      { returnDocument: "after" }
-    );
+  const paidUpdate = {
+    $set: {
+      status: "Paid" as const,
+      paidAt: now,
+      failureReason: null,
+      gatewayValidationId:
+        typeof gatewayResponse.val_id === "string"
+          ? gatewayResponse.val_id
+          : null,
+      gatewayResponse,
+      updatedAt: now,
+    },
+  };
 
-    if (!updated) {
-      return { paid: false, duplicate: false };
+  try {
+    const session = getMongoClient().startSession();
+    try {
+      let updated = null;
+      await session.withTransaction(async () => {
+        updated = await transactions().findOneAndUpdate(
+          { _id: transaction._id, status: "Pending" },
+          paidUpdate,
+          { returnDocument: "after", session }
+        );
+        if (!updated) return;
+        await bookings().updateOne(
+          { _id: transaction.bookingId },
+          { $set: { paymentStatus: "Paid", updatedAt: now } },
+          { session }
+        );
+      });
+
+      if (!updated) {
+        return { paid: false, duplicate: false };
+      }
+    } catch (error) {
+      // Standalone MongoDB deployments do not support transactions. Use
+      // conditional writes as an idempotent fallback, then reconcile the
+      // booking state immediately and on every subsequent callback.
+      if (!isTransactionUnsupported(error)) {
+        if ((error as { code?: number }).code === 11000) {
+          await failPendingTransaction(
+            transaction,
+            "Duplicate payment prevented by the database. A refund may be required."
+          );
+          return { paid: false, duplicate: true };
+        }
+        throw error;
+      }
+
+      const updated = await transactions().findOneAndUpdate(
+        { _id: transaction._id, status: "Pending" },
+        paidUpdate,
+        { returnDocument: "after" }
+      );
+      if (!updated) return { paid: false, duplicate: false };
+      await markBookingPaymentStatus(transaction.bookingId, "Paid");
+    } finally {
+      await session.endSession();
     }
   } catch (error) {
-    // The partial unique index on (bookingId, status: "Paid") is the final
-    // guard against two successful payments for one booking.
     if ((error as { code?: number }).code === 11000) {
       await failPendingTransaction(
         transaction,
@@ -395,8 +491,6 @@ async function markTransactionPaid(
     }
     throw error;
   }
-
-  await markBookingPaymentStatus(transaction.bookingId, "Paid");
 
   await notifyUser({
     userId: transaction.customerId,
@@ -651,6 +745,14 @@ export async function handleIpn(
       reason: "Transaction was already paid.",
     };
   }
+  if (transaction.status !== "Pending") {
+    return {
+      processed: false,
+      paid: false,
+      duplicate: false,
+      reason: "Transaction is no longer pending.",
+    };
+  }
 
   if (["FAILED", "INVALID", "EXPIRED", "CANCELLED"].includes(gatewayStatus)) {
     await failPendingTransaction(
@@ -736,6 +838,21 @@ export async function handlePaymentCallback(
     return target.toString();
   }
 
+  if (transaction.status === "Paid") {
+    await markBookingPaymentStatus(transaction.bookingId, "Paid");
+    target.searchParams.set("status", "success");
+    return target.toString();
+  }
+
+  if (transaction.status !== "Pending") {
+    target.searchParams.set("status", "failed");
+    target.searchParams.set(
+      "reason",
+      "This payment session is no longer pending."
+    );
+    return target.toString();
+  }
+
   if (kind !== "success") {
     await failPendingTransaction(
       transaction,
@@ -772,6 +889,79 @@ export async function handlePaymentCallback(
   }
 
   return target.toString();
+}
+
+export async function requestPaymentRefund(
+  admin: AuthUser,
+  id: string,
+  input: { gatewayRefundReference?: string; reason: string }
+): Promise<{
+  id: string;
+  transactionId: string;
+  refundStatus: "requested";
+  gatewayRefundReference: string | null;
+  status: "Paid";
+}> {
+  if (admin.role !== "admin") {
+    throw ApiError.forbidden("Only administrators can request payment refunds.");
+  }
+
+  const transaction = await transactions().findOne({
+    _id: toObjectId(id, "transaction id"),
+  });
+  if (!transaction) throw ApiError.notFound("Transaction not found.");
+  if (transaction.status !== "Paid") {
+    throw ApiError.badRequest(
+      "Only successfully paid transactions can enter the refund workflow."
+    );
+  }
+
+  if (transaction.refundStatus === "verified") {
+    throw ApiError.conflict(
+      "This payment has already been verified as refunded."
+    );
+  }
+
+  const now = new Date();
+  const updated = await transactions().findOneAndUpdate(
+    {
+      _id: transaction._id,
+      status: "Paid",
+      refundStatus: { $ne: "verified" },
+    },
+    {
+      $set: {
+        refundStatus: "requested",
+        refundReference: input.gatewayRefundReference ?? null,
+        refundRequestedAt: transaction.refundRequestedAt ?? now,
+        updatedAt: now,
+      },
+    },
+    { returnDocument: "after" }
+  );
+  if (!updated) {
+    throw ApiError.conflict("The refund workflow has already been processed.");
+  }
+
+  await recordAudit({
+    actorId: admin.id,
+    action: "payment.refund_requested",
+    targetId: transaction._id.toHexString(),
+    details: {
+      transactionId: transaction.transactionId,
+      bookingId: transaction.bookingId.toHexString(),
+      reason: input.reason,
+      gatewayRefundReference: input.gatewayRefundReference ?? null,
+    },
+  });
+
+  return {
+    id: transaction._id.toHexString(),
+    transactionId: transaction.transactionId,
+    refundStatus: "requested",
+    gatewayRefundReference: input.gatewayRefundReference ?? null,
+    status: "Paid",
+  };
 }
 
 export async function listPayments(

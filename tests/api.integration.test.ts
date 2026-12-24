@@ -384,6 +384,47 @@ describe("health and public catalogue", () => {
     expect(response.body.data.features.assistant).toBe(false);
   });
 
+  it("blocks pending and rejected managers from publishing or booking packages", async () => {
+    const managerObjectId = new ObjectId(userIds[MANAGER_1]);
+
+    await collections.users().updateOne(
+      { _id: managerObjectId },
+      { $set: { managerApprovalStatus: "pending" } }
+    );
+
+    const pendingCreate = await createPackage(
+      tokens[MANAGER_1] as string,
+      {
+        name: "Pending Manager Feast",
+        categoryId: categoryIds.wedding,
+        pricePerPerson: 1000,
+        minimumGuests: 20,
+      }
+    );
+    expect(pendingCreate.status).toBe(403);
+
+    await collections.users().updateOne(
+      { _id: managerObjectId },
+      { $set: { managerApprovalStatus: "rejected" } }
+    );
+
+    const rejectedCreate = await createPackage(
+      tokens[MANAGER_1] as string,
+      {
+        name: "Rejected Manager Feast",
+        categoryId: categoryIds.wedding,
+        pricePerPerson: 1000,
+        minimumGuests: 20,
+      }
+    );
+    expect(rejectedCreate.status).toBe(403);
+
+    await collections.users().updateOne(
+      { _id: managerObjectId },
+      { $set: { managerApprovalStatus: "approved" } }
+    );
+  });
+
   it("exposes public categories and restricts creation to admins", async () => {
     const publicList = await request(app).get("/api/categories");
     expect(publicList.status).toBe(200);
@@ -508,6 +549,23 @@ describe("health and public catalogue", () => {
       .set(auth(tokens[CUSTOMER_1] as string))
       .send({ pricePerPerson: 1 });
     expect(customerUpdate.status).toBe(403);
+  });
+
+  it("rejects assigning an inactive category to an existing package", async () => {
+    await collections.categories().updateOne(
+      { _id: new ObjectId(categoryIds.wedding) },
+      { $set: { isActive: false } }
+    );
+    const update = await request(app)
+      .patch(`/api/packages/${weddingPackageId}`)
+      .set(auth(tokens[MANAGER_1] as string))
+      .send({ categoryId: categoryIds.wedding });
+    expect(update.status).toBe(400);
+
+    await collections.categories().updateOne(
+      { _id: new ObjectId(categoryIds.wedding) },
+      { $set: { isActive: true } }
+    );
   });
 });
 
@@ -1538,6 +1596,39 @@ describe("manager dashboard workspace APIs", () => {
 });
 
 describe("admin, profiles, notifications and assistant", () => {
+  it("authorizes refund requests but never marks Paid as Refunded without verification", async () => {
+    const paid = await collections.transactions().findOne({ status: "Paid" });
+    expect(paid).not.toBeNull();
+
+    const customerAttempt = await request(app)
+      .post(`/api/admin/transactions/${paid!._id.toHexString()}/refund`)
+      .set(auth(tokens[CUSTOMER_1] as string))
+      .send({ reason: "Customer should not authorize refunds." });
+    expect(customerAttempt.status).toBe(403);
+
+    const adminRequest = await request(app)
+      .post(`/api/admin/transactions/${paid!._id.toHexString()}/refund`)
+      .set(auth(tokens[ADMIN_ID] as string))
+      .send({
+        reason: "Duplicate gateway charge requires administrative review.",
+        gatewayRefundReference: "gateway-ref-123456",
+      });
+    expect(adminRequest.status).toBe(202);
+    expect(adminRequest.body.data.refundStatus).toBe("requested");
+
+    const stored = await collections.transactions().findOne({
+      _id: paid!._id,
+    });
+    expect(stored?.status).toBe("Paid");
+    expect(stored?.refundStatus).toBe("requested");
+
+    const duplicate = await request(app)
+      .post(`/api/admin/transactions/${paid!._id.toHexString()}/refund`)
+      .set(auth(tokens[ADMIN_ID] as string))
+      .send({ reason: "Idempotent repeat." });
+    expect(duplicate.status).toBe(202);
+  });
+
   it("records and resolves booking issues with admin-only access", async () => {
     const customerReport = await request(app)
       .post(`/api/bookings/${booking1Id}/issues`)

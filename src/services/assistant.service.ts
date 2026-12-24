@@ -80,13 +80,16 @@ export async function askAssistant(
 
   const url = `https://generativelanguage.googleapis.com/v1beta/models/${encodeURIComponent(
     env.gemini.model
-  )}:generateContent?key=${encodeURIComponent(env.gemini.apiKey ?? "")}`;
+  )}:generateContent`;
 
   let response: Response;
   try {
     response = await fetch(url, {
       method: "POST",
-      headers: { "Content-Type": "application/json" },
+      headers: {
+        "Content-Type": "application/json",
+        "x-goog-api-key": env.gemini.apiKey ?? "",
+      },
       body: JSON.stringify({
         systemInstruction: { parts: [{ text: systemInstruction }] },
         contents,

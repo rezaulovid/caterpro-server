@@ -11,7 +11,11 @@ import { generateMenuItemId, toObjectId } from "../lib/ids.js";
 import { buildPagination, getPagination } from "../lib/pagination.js";
 import { normalizeRole, ROLE_STORAGE_VALUES } from "../lib/roles.js";
 import { escapeRegex, toSlug } from "../lib/text.js";
-import { getInactiveManagerIds, loadUsersByIds } from "../lib/user-lookup.js";
+import {
+  getInactiveManagerIds,
+  isManagerEligible,
+  loadUsersByIds,
+} from "../lib/user-lookup.js";
 import type {
   AuthUser,
   CategoryDocument,
@@ -249,12 +253,7 @@ export async function getPackageDetail(
 
     const manager = await loadUsersByIds([doc.managerId]);
     const managerDoc = manager.get(doc.managerId);
-    if (
-      !managerDoc ||
-      normalizeRole(managerDoc.role) !== "manager" ||
-      managerDoc.isActive === false ||
-      managerDoc.banned === true
-    ) {
+    if (!isManagerEligible(managerDoc)) {
       throw ApiError.notFound("Catering package not found.");
     }
   }
@@ -286,6 +285,13 @@ export async function createPackage(
   actor: AuthUser,
   input: CreatePackageInput
 ): Promise<PublicPackage> {
+  const actorDocs = await loadUsersByIds([actor.id]);
+  if (!isManagerEligible(actorDocs.get(actor.id))) {
+    throw ApiError.forbidden(
+      "Only approved and active catering managers can publish packages."
+    );
+  }
+
   const category = assertCategory(
     await categories().findOne({ _id: toObjectId(input.categoryId, "category id") })
   );
@@ -337,6 +343,36 @@ export async function updatePackage(
     );
   }
 
+  if (actor.role !== "admin") {
+    const actorDocs = await loadUsersByIds([actor.id]);
+    if (!isManagerEligible(actorDocs.get(actor.id))) {
+      throw ApiError.forbidden(
+        "Only approved and active catering managers can publish or update packages."
+      );
+    }
+  }
+
+  if (actor.role === "admin" && (input.isVisible === true || input.status === "published")) {
+    const ownerDocs = await loadUsersByIds([existing.managerId]);
+    if (!isManagerEligible(ownerDocs.get(existing.managerId))) {
+      throw ApiError.forbidden(
+        "This package belongs to a manager who is not approved or active."
+      );
+    }
+  }
+
+  if (
+    actor.role === "manager" &&
+    (input.isVisible === true || input.status === "published")
+  ) {
+    const actorDocs = await loadUsersByIds([actor.id]);
+    if (!isManagerEligible(actorDocs.get(actor.id))) {
+      throw ApiError.forbidden(
+        "Only approved and active catering managers can publish packages."
+      );
+    }
+  }
+
   const set: Partial<PackageDocument> = { updatedAt: new Date() };
 
   if (input.name !== undefined) set.name = input.name;
@@ -367,6 +403,9 @@ export async function updatePackage(
         _id: toObjectId(input.categoryId, "category id"),
       })
     );
+    if (!category.isActive) {
+      throw ApiError.badRequest("The selected category is not active.");
+    }
     set.categoryId = category._id;
     set.categoryName = category.name;
     set.categorySlug = category.slug;

@@ -47,6 +47,7 @@ import {
 import {
   getAdminPaymentDetail,
   listPayments,
+  requestPaymentRefund,
 } from "../services/payment.service.js";
 import { getProfile, updateProfile } from "../services/profile.service.js";
 import {
@@ -73,7 +74,10 @@ import {
   listPackagesQuerySchema,
   updatePackageSchema,
 } from "../validators/package.js";
-import { listPaymentsQuerySchema } from "../validators/payment.js";
+import {
+  listPaymentsQuerySchema,
+  refundPaymentSchema,
+} from "../validators/payment.js";
 import { updateProfileSchema } from "../validators/profile.js";
 
 export const adminRouter = Router();
@@ -455,6 +459,22 @@ adminRouter.get(
     sendData(
       res,
       await getAdminPaymentDetail(param(req, "id"), currentUser(req))
+    );
+  })
+);
+
+adminRouter.post(
+  "/transactions/:id/refund",
+  asyncHandler(async (req, res) => {
+    const input = parseInput(refundPaymentSchema, req.body);
+    sendData(
+      res,
+      await requestPaymentRefund(
+        currentUser(req),
+        param(req, "id"),
+        input
+      ),
+      202
     );
   })
 );

@@ -8,10 +8,9 @@
   "scripts": {
     "dev": "nodemon index.js",
     "build": "tsc -p tsconfig.json",
-    "start": "node index.js",
+    "start": "node dist/index.js",
     "typecheck": "tsc --noEmit && tsc -p tsconfig.test.json",
     "lint": "eslint .",
-    "test": "vitest run",
     "test": "vitest run",
     "seed": "tsx src/scripts/seed.ts"
   },

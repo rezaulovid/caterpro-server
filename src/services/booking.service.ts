@@ -16,8 +16,8 @@ import { recordAudit } from "../lib/audit.js";
 import { generateBookingNumber, toObjectId } from "../lib/ids.js";
 import { notifyUser } from "../lib/notifications.js";
 import { buildPagination, getPagination } from "../lib/pagination.js";
-import { normalizeRole } from "../lib/roles.js";
 import { escapeRegex } from "../lib/text.js";
+import { isManagerEligible } from "../lib/user-lookup.js";
 import type {
   AuthUser,
   BookingDocument,
@@ -224,10 +224,7 @@ export async function createBooking(
   });
 
   if (
-    !manager ||
-    normalizeRole(manager.role) !== "manager" ||
-    manager.isActive === false ||
-    manager.banned === true
+    !isManagerEligible(manager)
   ) {
     throw ApiError.badRequest(
       "This catering package is currently unavailable."

@@ -38,7 +38,12 @@ export async function getInactiveManagerIds(): Promise<string[]> {
     .find(
       {
         role: { $in: [...ROLE_STORAGE_VALUES.manager] },
-        $or: [{ isActive: false }, { banned: true }],
+        $or: [
+          { isActive: false },
+          { banned: true },
+          { managerApprovalStatus: "pending" },
+          { managerApprovalStatus: "rejected" },
+        ],
       },
       { projection: { _id: 1, id: 1 } }
     )
@@ -51,4 +56,22 @@ export async function getInactiveManagerIds(): Promise<string[]> {
   }
 
   return ids;
+}
+
+export function isManagerEligible(
+  manager:
+    | Pick<UserDocument, "role" | "isActive" | "banned" | "managerApprovalStatus">
+    | null
+    | undefined
+): manager is UserDocument {
+  if (!manager) return false;
+  if (!["manager", "catering_manager"].includes(String(manager.role))) return false;
+  if (manager.isActive === false || manager.banned === true) return false;
+  return (
+    manager.managerApprovalStatus === undefined ||
+    manager.managerApprovalStatus === null ||
+    manager.managerApprovalStatus === "approved" ||
+    (typeof manager.managerApprovalStatus === "string" &&
+      !["pending", "rejected"].includes(manager.managerApprovalStatus))
+  );
 }
