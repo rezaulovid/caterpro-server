@@ -1312,6 +1312,7 @@ describe("payments, server-side verification and analytics", () => {
 
     const callback = await request(app)
       .post("/api/payments/callback/success")
+      .set("Origin", "https://sandbox.sslcommerz.com")
       .type("form")
       .send({ tran_id: transactionId, val_id: `val_${transactionId}` });
 
@@ -1326,6 +1327,16 @@ describe("payments, server-side verification and analytics", () => {
       .get(`/api/bookings/${booking4Id}`)
       .set(auth(tokens[CUSTOMER_2] as string));
     expect(booking.body.data.paymentStatus).toBe("Paid");
+  });
+
+  it("still rejects browser API requests from unapproved origins", async () => {
+    const denied = await request(app)
+      .get("/api/payments")
+      .set("Origin", "https://sandbox.sslcommerz.com")
+      .set(auth(tokens[CUSTOMER_2] as string));
+
+    expect(denied.status).toBe(403);
+    expect(denied.body.error.code).toBe("CORS_ORIGIN_DENIED");
   });
 
   it("reports completed but unpaid bookings as awaiting payment", async () => {

@@ -24,6 +24,29 @@ const optionalUrl = z.preprocess(
   z.string().url().optional()
 );
 
+/**
+ * `.env` files in this project ship with literal placeholder values for
+ * optional integrations. Treating them as real secrets makes the app send
+ * invalid credentials to SSLCommerz instead of reporting that payments are not
+ * configured yet.
+ */
+function isPlaceholderCredential(value: string | undefined): boolean {
+  if (!value) return true;
+  const normalized = value.trim().toLowerCase();
+  return (
+    !normalized ||
+    /^your[_-]/.test(normalized) ||
+    /^replace[_-]?me/.test(normalized) ||
+    /^changeme$/.test(normalized) ||
+    /^placeholder$/.test(normalized) ||
+    /^todo$/.test(normalized)
+  );
+}
+
+function configuredSecret(value: string | undefined): string | undefined {
+  return isPlaceholderCredential(value) ? undefined : value;
+}
+
 const envSchema = z.object({
   NODE_ENV: z
     .enum(["development", "test", "production"])
@@ -121,15 +144,16 @@ export const env = {
   },
 
   payment: {
-    storeId: raw.SSLCOMMERZ_STORE_ID,
-    storePassword: raw.SSLCOMMERZ_STORE_PASSWORD,
+    storeId: configuredSecret(raw.SSLCOMMERZ_STORE_ID),
+    storePassword: configuredSecret(raw.SSLCOMMERZ_STORE_PASSWORD),
     isLive: raw.SSLCOMMERZ_IS_LIVE,
     gatewayBaseUrl: raw.SSLCOMMERZ_BASE_URL
       ? normaliseOrigin(raw.SSLCOMMERZ_BASE_URL)
       : undefined,
     currency: raw.PAYMENT_CURRENCY,
     configured: Boolean(
-      raw.SSLCOMMERZ_STORE_ID && raw.SSLCOMMERZ_STORE_PASSWORD
+      configuredSecret(raw.SSLCOMMERZ_STORE_ID) &&
+        configuredSecret(raw.SSLCOMMERZ_STORE_PASSWORD)
     ),
     successUrl: raw.CLIENT_PAYMENT_SUCCESS_URL,
     failUrl: raw.CLIENT_PAYMENT_FAIL_URL,

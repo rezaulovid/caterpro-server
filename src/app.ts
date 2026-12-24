@@ -20,35 +20,46 @@ export function createApp(): express.Express {
 
   app.use(helmet());
 
-  app.use(
-    cors({
-      origin(origin, callback) {
-        // Requests without an Origin header (curl, health checks) pass through.
-        if (!origin) {
-          callback(null, true);
-          return;
-        }
+  const corsMiddleware = cors({
+    origin(origin, callback) {
+      // Requests without an Origin header (curl, health checks) pass through.
+      if (!origin) {
+        callback(null, true);
+        return;
+      }
 
-        const normalised = origin.replace(/\/+$/, "");
-        if (env.clientOrigins.includes(normalised)) {
-          callback(null, true);
-          return;
-        }
+      const normalised = origin.replace(/\/+$/, "");
+      if (env.clientOrigins.includes(normalised)) {
+        callback(null, true);
+        return;
+      }
 
-        callback(
-          new ApiError(
-            403,
-            "This origin is not allowed to access the CaterPro API.",
-            { code: "CORS_ORIGIN_DENIED" }
-          )
-        );
-      },
-      credentials: true,
-      methods: ["GET", "POST", "PUT", "PATCH", "DELETE", "OPTIONS"],
-      allowedHeaders: ["Content-Type", "Authorization"],
-      maxAge: 86_400,
-    })
-  );
+      callback(
+        new ApiError(
+          403,
+          "This origin is not allowed to access the CaterPro API.",
+          { code: "CORS_ORIGIN_DENIED" }
+        )
+      );
+    },
+    credentials: true,
+    methods: ["GET", "POST", "PUT", "PATCH", "DELETE", "OPTIONS"],
+    allowedHeaders: ["Content-Type", "Authorization"],
+    maxAge: 86_400,
+  });
+
+  // SSLCommerz redirects and IPN notifications originate from the gateway, not
+  // the CaterPro frontend. They are authenticated by the IPN signature and
+  // server-side gateway validation rather than browser-origin rules.
+  const gatewayNotificationPath =
+    /^\/api\/payments\/(?:ipn|callback\/(?:success|fail|cancel))\/?$/i;
+  app.use((req, res, next) => {
+    if (gatewayNotificationPath.test(req.path)) {
+      next();
+      return;
+    }
+    corsMiddleware(req, res, next);
+  });
 
   app.use(express.json({ limit: "1mb" }));
   app.use(express.urlencoded({ extended: false, limit: "1mb" }));

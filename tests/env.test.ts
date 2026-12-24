@@ -18,4 +18,16 @@ describe("environment variable compatibility", () => {
     expect(env.clientOrigins).toEqual(["https://client.example"]);
     expect(env.apiPublicUrl).toBe("https://api.example");
   });
+
+  it("treats placeholder SSLCommerz credentials as unconfigured", async () => {
+    vi.stubEnv("MONGODB_URI", "mongodb://127.0.0.1:27017");
+    vi.stubEnv("SSLCOMMERZ_STORE_ID", "your_sandbox_store_id");
+    vi.stubEnv("SSLCOMMERZ_STORE_PASSWORD", "your_sandbox_store_password");
+
+    const { env } = await import("../src/config/env.js");
+
+    expect(env.payment.configured).toBe(false);
+    expect(env.payment.storeId).toBeUndefined();
+    expect(env.payment.storePassword).toBeUndefined();
+  });
 });
