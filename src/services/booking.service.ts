@@ -17,6 +17,13 @@ import { generateBookingNumber, toObjectId } from "../lib/ids.js";
 import { notifyUser } from "../lib/notifications.js";
 import { buildPagination, getPagination } from "../lib/pagination.js";
 import { escapeRegex } from "../lib/text.js";
+import {
+  sendBookingAcceptedEmail,
+  sendBookingRejectedEmail,
+  sendBookingSubmittedEmail,
+  sendEventCompletedEmail,
+} from "../lib/booking-emails.js";
+import { renderBookingConfirmationPdf } from "../lib/pdf.js";
 import { isManagerEligible } from "../lib/user-lookup.js";
 import type {
   AuthUser,
@@ -300,6 +307,8 @@ export async function createBooking(
     message: `${customer.name} requested ${doc.packageSnapshot.name} for ${doc.guestCount} guests.`,
     bookingId: doc._id,
   });
+
+  await sendBookingSubmittedEmail(doc);
 
   return serializeBooking(doc, customer);
 }
@@ -680,6 +689,12 @@ export async function decideBooking(
     bookingId: updated._id,
   });
 
+  if (action === "accept") {
+    await sendBookingAcceptedEmail(updated);
+  } else {
+    await sendBookingRejectedEmail(updated, reason?.trim() ?? "");
+  }
+
   return serializeBooking(updated, manager);
 }
 
@@ -753,6 +768,10 @@ export async function updateEventStatus(
     bookingId: updated._id,
   });
 
+  if (requestedStatus === "Completed") {
+    await sendEventCompletedEmail(updated);
+  }
+
   return serializeBooking(updated, manager);
 }
 
@@ -761,4 +780,45 @@ export async function getBookingDocument(
   bookingId: ObjectId
 ): Promise<(BookingDocument & { _id: ObjectId }) | null> {
   return bookings().findOne({ _id: bookingId });
+}
+
+/** Statuses that represent a manager-approved booking. */
+const APPROVED_BOOKING_STATUSES: readonly BookingStatus[] = [
+  "Confirmed",
+  "Preparation",
+  "In Progress",
+  "Completed",
+];
+
+/**
+ * Generates an official PDF confirmation from the stored booking and its
+ * immutable package snapshot. Only the owning customer may download it, and
+ * only after the manager has approved the request.
+ */
+export async function generateBookingPdf(
+  id: string,
+  user: AuthUser
+): Promise<{ filename: string; buffer: Buffer }> {
+  if (user.role !== "customer") {
+    throw ApiError.forbidden("Only the customer who made this booking can download its confirmation.");
+  }
+
+  const doc = await getBookingDocument(toObjectId(id, "booking id"));
+  if (!doc) throw ApiError.notFound("Booking not found.");
+
+  if (doc.customerId !== user.id) {
+    throw ApiError.forbidden("You do not have access to this booking.");
+  }
+
+  if (!APPROVED_BOOKING_STATUSES.includes(doc.status)) {
+    throw ApiError.conflict(
+      "A confirmation PDF is available only for approved bookings."
+    );
+  }
+
+  const buffer = await renderBookingConfirmationPdf(doc, new Date());
+  return {
+    filename: `CaterPro-Booking-${doc.bookingNumber}.pdf`,
+    buffer,
+  };
 }

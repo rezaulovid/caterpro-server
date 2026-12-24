@@ -11,6 +11,7 @@ import {
   cancelBooking,
   createBooking,
   decideBooking,
+  generateBookingPdf,
   getBookingDetail,
   listBookings,
   reportBookingIssue,
@@ -46,6 +47,22 @@ bookingRouter.get(
     const query = parseInput(listBookingsQuerySchema, req.query);
     const result = await listBookings(currentUser(req), query);
     sendList(res, result.data, result.pagination);
+  })
+);
+
+/** Customer-only official PDF confirmation generated from stored booking data. */
+bookingRouter.get(
+  "/:id/pdf",
+  requireRole("customer"),
+  asyncHandler(async (req, res) => {
+    const pdf = await generateBookingPdf(param(req, "id"), currentUser(req));
+    res.setHeader("Content-Type", "application/pdf");
+    res.setHeader(
+      "Content-Disposition",
+      `attachment; filename="${pdf.filename}"`
+    );
+    res.setHeader("Cache-Control", "no-store");
+    res.send(pdf.buffer);
   })
 );
 

@@ -250,6 +250,29 @@ export interface AuditLogDocument {
   createdAt: Date;
 }
 
+/** A customer's saved catering package (unique per customer + package). */
+export interface WishlistDocument {
+  _id: ObjectId;
+  userId: string;
+  packageId: ObjectId;
+  createdAt: Date;
+}
+
+/** Delivery ledger used to prevent duplicate transactional emails. */
+export interface EmailDeliveryDocument {
+  _id: ObjectId;
+  dedupeKey: string;
+  userId: string;
+  email: string;
+  type: string;
+  subject: string;
+  bookingId?: ObjectId | null;
+  status: "pending" | "sent" | "failed";
+  error?: string | null;
+  sentAt?: Date | null;
+  createdAt: Date;
+}
+
 /** Public contact form inquiries, stored without sending email automatically. */
 export interface ContactInquiryDocument {
   _id: ObjectId;

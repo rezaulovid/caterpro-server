@@ -26,6 +26,8 @@
     "jose": "^6.1.0",
     "mongodb": "^7.10.1",
     "morgan": "^1.10.1",
+    "nodemailer": "^11.1.0",
+    "pdfkit": "^0.21.0",
     "tsx": "^4.20.6",
     "zod": "^4.1.12"
   },
@@ -35,6 +37,8 @@
     "@types/express": "^5.0.3",
     "@types/morgan": "^1.9.10",
     "@types/node": "^24.9.1",
+    "@types/nodemailer": "^8.0.2",
+    "@types/pdfkit": "^0.17.7",
     "@types/supertest": "^7.2.1",
     "eslint": "^9.38.0",
     "mongodb-memory-server": "^12.0.0",

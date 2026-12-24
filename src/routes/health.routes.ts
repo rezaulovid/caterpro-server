@@ -25,6 +25,7 @@ healthRouter.get(
       features: {
         payments: env.payment.configured,
         assistant: env.gemini.configured,
+        email: env.email.configured,
       },
       timestamp: new Date().toISOString(),
     });

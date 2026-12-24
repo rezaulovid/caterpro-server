@@ -91,6 +91,16 @@ const envSchema = z.object({
     .string()
     .url()
     .default("http://localhost:3000/payment/cancelled"),
+
+  // Optional SMTP integration for transactional booking/payment emails.
+  // Credentials stay server-side; emails are silently skipped when unset.
+  EMAIL_SMTP_HOST: optionalSecret,
+  EMAIL_SMTP_PORT: z.coerce.number().int().min(1).max(65535).default(587),
+  EMAIL_SMTP_SECURE: booleanFromString,
+  EMAIL_SMTP_USER: optionalSecret,
+  EMAIL_SMTP_PASSWORD: optionalSecret,
+  EMAIL_FROM: optionalSecret,
+  EMAIL_FROM_NAME: z.string().trim().min(1).default("CaterPro"),
 });
 
 const parsed = envSchema.safeParse(process.env);
@@ -158,5 +168,16 @@ export const env = {
     successUrl: raw.CLIENT_PAYMENT_SUCCESS_URL,
     failUrl: raw.CLIENT_PAYMENT_FAIL_URL,
     cancelUrl: raw.CLIENT_PAYMENT_CANCEL_URL,
+  },
+
+  email: {
+    host: configuredSecret(raw.EMAIL_SMTP_HOST),
+    port: raw.EMAIL_SMTP_PORT,
+    secure: raw.EMAIL_SMTP_SECURE === true,
+    user: configuredSecret(raw.EMAIL_SMTP_USER),
+    password: configuredSecret(raw.EMAIL_SMTP_PASSWORD),
+    from: configuredSecret(raw.EMAIL_FROM) ?? configuredSecret(raw.EMAIL_SMTP_USER),
+    fromName: raw.EMAIL_FROM_NAME,
+    configured: Boolean(configuredSecret(raw.EMAIL_SMTP_HOST)),
   },
 } as const;

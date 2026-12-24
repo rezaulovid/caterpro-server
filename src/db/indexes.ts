@@ -99,6 +99,24 @@ export async function ensureIndexes(): Promise<void> {
     db.collection("contactInquiries").createIndexes([
       { key: { createdAt: -1 }, name: "contact_inquiry_created_at" },
     ]),
+
+    db.collection("wishlists").createIndexes([
+      {
+        key: { userId: 1, packageId: 1 },
+        name: "wishlist_user_package_unique",
+        unique: true,
+      },
+      { key: { userId: 1, createdAt: -1 }, name: "wishlist_user_created" },
+    ]),
+
+    db.collection("emailDeliveries").createIndexes([
+      {
+        key: { dedupeKey: 1 },
+        name: "email_delivery_dedupe_unique",
+        unique: true,
+      },
+      { key: { createdAt: -1 }, name: "email_delivery_created" },
+    ]),
   ]);
 
   console.info("[db] Indexes ensured");

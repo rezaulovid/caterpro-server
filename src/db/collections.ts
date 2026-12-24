@@ -5,12 +5,14 @@ import type {
   BookingDocument,
   CategoryDocument,
   ContactInquiryDocument,
+  EmailDeliveryDocument,
   ManagerProfileDocument,
   NotificationDocument,
   PackageDocument,
   ReviewDocument,
   TransactionDocument,
   UserDocument,
+  WishlistDocument,
 } from "../types/models.js";
 
 /**
@@ -48,3 +50,9 @@ export const auditLogs = (): Collection<AuditLogDocument> =>
 
 export const contactInquiries = (): Collection<ContactInquiryDocument> =>
   getDb().collection<ContactInquiryDocument>("contactInquiries");
+
+export const wishlists = (): Collection<WishlistDocument> =>
+  getDb().collection<WishlistDocument>("wishlists");
+
+export const emailDeliveries = (): Collection<EmailDeliveryDocument> =>
+  getDb().collection<EmailDeliveryDocument>("emailDeliveries");

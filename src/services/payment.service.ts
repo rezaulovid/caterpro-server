@@ -5,6 +5,7 @@ import { bookings, transactions, users } from "../db/collections.js";
 import { getMongoClient } from "../db/mongo.js";
 import { ApiError } from "../lib/http.js";
 import { generateTransactionId, toObjectId } from "../lib/ids.js";
+import { sendPaymentCompletedEmail } from "../lib/booking-emails.js";
 import { notifyUser } from "../lib/notifications.js";
 import { recordAudit } from "../lib/audit.js";
 import { buildPagination, getPagination } from "../lib/pagination.js";
@@ -507,6 +508,8 @@ async function markTransactionPaid(
     message: `${transaction.customerName} paid ${transaction.amount} ${transaction.currency} for booking ${transaction.bookingNumber}.`,
     bookingId: transaction.bookingId,
   });
+
+  await sendPaymentCompletedEmail(transaction);
 
   return { paid: true, duplicate: false };
 }

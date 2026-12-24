@@ -12,6 +12,7 @@ import { packageRouter } from "./package.routes.js";
 import { paymentRouter } from "./payment.routes.js";
 import { profileRouter } from "./profile.routes.js";
 import { reviewRouter } from "./review.routes.js";
+import { wishlistRouter } from "./wishlist.routes.js";
 
 /** Mounts every API module under `/api`. */
 export const apiRouter = Router();
@@ -21,6 +22,7 @@ apiRouter.use("/categories", categoryRouter);
 apiRouter.use("/contact", contactRouter);
 apiRouter.use("/packages", packageRouter);
 apiRouter.use("/reviews", reviewRouter);
+apiRouter.use("/wishlist", wishlistRouter);
 apiRouter.use("/bookings", bookingRouter);
 apiRouter.use("/payments", paymentRouter);
 apiRouter.use("/notifications", notificationRouter);

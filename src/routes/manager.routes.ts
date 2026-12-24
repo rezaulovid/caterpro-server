@@ -7,6 +7,7 @@ import {
   getManagerDashboard,
   getManagerTransactionSummary,
 } from "../services/analytics.service.js";
+import { getManagerCalendar } from "../services/calendar.service.js";
 import { listManagerReviews } from "../services/review.service.js";
 import { listManagerPackages } from "../services/package.service.js";
 import { listPackagesQuerySchema } from "../validators/package.js";
@@ -49,6 +50,21 @@ managerRouter.get(
     const query = parseInput(listPackagesQuerySchema, req.query);
     const result = await listManagerPackages(currentUser(req).id, query);
     sendList(res, result.data, result.pagination);
+  })
+);
+
+const calendarQuerySchema = z.object({
+  from: z.string().trim().optional(),
+  to: z.string().trim().optional(),
+});
+
+/** Manager-scoped event calendar within a date range (YYYY-MM-DD). */
+managerRouter.get(
+  "/calendar",
+  asyncHandler(async (req, res) => {
+    const query = parseInput(calendarQuerySchema, req.query);
+    const result = await getManagerCalendar(currentUser(req), query);
+    sendData(res, result.data, 200, { range: result.range });
   })
 );
 

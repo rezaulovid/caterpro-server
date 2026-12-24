@@ -144,6 +144,18 @@ async function resolveCategory(category: string): Promise<CategoryDocument | nul
   });
 }
 
+/** Loads published, visible packages by id and reuses public serialization. */
+export async function getPublicPackagesByIds(
+  ids: ObjectId[]
+): Promise<Map<string, PublicPackage>> {
+  if (ids.length === 0) return new Map();
+  const docs = await packages()
+    .find({ _id: { $in: ids }, isVisible: true, status: "published" })
+    .toArray();
+  const lookup = await loadManagerLookup(docs.map((doc) => doc.managerId));
+  return new Map(docs.map((doc) => [doc._id.toHexString(), serializePackage(doc, lookup)]));
+}
+
 /** Public package search with backend filtering, sorting and pagination. */
 export async function listPackages(
   query: ListPackagesQuery,
