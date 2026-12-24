@@ -9,7 +9,7 @@ import {
 import { ApiError } from "../lib/http.js";
 import { generateMenuItemId, toObjectId } from "../lib/ids.js";
 import { buildPagination, getPagination } from "../lib/pagination.js";
-import { normalizeRole, ROLE_STORAGE_VALUES } from "../lib/roles.js";
+import { ROLE_STORAGE_VALUES } from "../lib/roles.js";
 import { escapeRegex, toSlug } from "../lib/text.js";
 import {
   getInactiveManagerIds,

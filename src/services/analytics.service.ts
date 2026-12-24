@@ -730,13 +730,18 @@ export async function getCustomerOverview(
 
 export interface ManagerOverview {
   totalPackages: number;
+  availablePackages: number;
+  unavailablePackages: number;
   totalBookingRequests: number;
   pendingRequests: number;
   confirmedBookings: number;
+  rejectedBookings: number;
   completedEvents: number;
   totalRevenueReceived: number;
   successfulTransactions: number;
   pendingTransactions: number;
+  transactions: AdminTransactionSummary;
+  popularPackages: PopularPackage[];
   awaitingPayment: AwaitingPaymentSummary;
   monthlyRevenue: MonthlyRevenuePoint[];
   monthlyBookings: MonthlyCountPoint[];
@@ -758,7 +763,6 @@ export interface ManagerMetricSparklines {
 }
 
 export interface ManagerDashboardOverview extends ManagerOverview {
-  transactions: AdminTransactionSummary;
   revenueComparison: RevenueComparisonPoint[];
   monthlyBookings: MonthlyCountPoint[];
   monthlyCompletedEvents: MonthlyCountPoint[];
@@ -771,7 +775,9 @@ export interface ManagerDashboardOverview extends ManagerOverview {
 interface ManagerMetrics {
   safeMonths: number;
   summary: BookingSummary;
-  totalPackages: number;
+  availablePackages: number;
+  unavailablePackages: number;
+  popularPackages: PopularPackage[];
   paidStats: { revenue: number; transactions: number };
   transactionSummary: AdminTransactionSummary;
   revenue: {
@@ -804,7 +810,8 @@ async function buildManagerMetrics(
 
   const [
     summary,
-    totalPackages,
+    packageAvailability,
+    popularPackages,
     paidStats,
     transactionRows,
     awaitingPayment,
@@ -819,10 +826,13 @@ async function buildManagerMetrics(
     inProgressEvents,
   ] = await Promise.all([
     getBookingSummary(bookingMatch),
-    packages().countDocuments({
-      managerId: user.id,
-      status: { $ne: "archived" },
-    }),
+    packages()
+      .aggregate<{ _id: boolean; count: number }>([
+        { $match: { managerId: user.id, status: { $ne: "archived" } } },
+        { $group: { _id: "$isVisible", count: { $sum: 1 } } },
+      ])
+      .toArray(),
+    getPopularPackages(bookingMatch, 5),
     getPaidTransactionStats(txMatch),
     loadTransactionStatusRows(txMatch),
     getAwaitingPayment(bookingMatch),
@@ -878,10 +888,18 @@ async function buildManagerMetrics(
     revenue: revenue.comparison.map((point) => point.current),
   };
 
+  const availablePackages =
+    packageAvailability.find((row) => row._id === true)?.count ?? 0;
+  const unavailablePackages = packageAvailability
+    .filter((row) => row._id !== true)
+    .reduce((sum, row) => sum + row.count, 0);
+
   return {
     safeMonths,
     summary,
-    totalPackages,
+    availablePackages,
+    unavailablePackages,
+    popularPackages,
     paidStats,
     transactionSummary: {
       ...summarizeTransactionRows(transactionRows),
@@ -909,15 +927,20 @@ export async function getManagerOverview(
   const metrics = await buildManagerMetrics(user, 12);
 
   return {
-    totalPackages: metrics.totalPackages,
+    totalPackages: metrics.availablePackages + metrics.unavailablePackages,
+    availablePackages: metrics.availablePackages,
+    unavailablePackages: metrics.unavailablePackages,
     totalBookingRequests: metrics.summary.totalBookings,
     pendingRequests: metrics.summary.pendingRequests,
     confirmedBookings: metrics.summary.confirmedBookings,
+    rejectedBookings: metrics.summary.rejectedBookings,
     completedEvents: metrics.summary.completedEvents,
     // Only verified paid transactions count as received revenue.
     totalRevenueReceived: metrics.paidStats.revenue,
     successfulTransactions: metrics.paidStats.transactions,
     pendingTransactions: metrics.transactionSummary.pending.count,
+    transactions: metrics.transactionSummary,
+    popularPackages: metrics.popularPackages,
     awaitingPayment: metrics.transactionSummary.awaitingPayment,
     monthlyRevenue: metrics.revenue.current,
     monthlyBookings: metrics.monthlyBookings,
@@ -935,21 +958,25 @@ export async function getManagerDashboard(
   const metrics = await buildManagerMetrics(user, months);
 
   return {
-    totalPackages: metrics.totalPackages,
+    totalPackages: metrics.availablePackages + metrics.unavailablePackages,
+    availablePackages: metrics.availablePackages,
+    unavailablePackages: metrics.unavailablePackages,
     totalBookingRequests: metrics.summary.totalBookings,
     pendingRequests: metrics.summary.pendingRequests,
     confirmedBookings: metrics.summary.confirmedBookings,
+    rejectedBookings: metrics.summary.rejectedBookings,
     completedEvents: metrics.summary.completedEvents,
     totalRevenueReceived: metrics.paidStats.revenue,
     successfulTransactions: metrics.paidStats.transactions,
     pendingTransactions: metrics.transactionSummary.pending.count,
+    transactions: metrics.transactionSummary,
+    popularPackages: metrics.popularPackages,
     awaitingPayment: metrics.transactionSummary.awaitingPayment,
     monthlyRevenue: metrics.revenue.current,
     monthlyBookings: metrics.monthlyBookings,
     monthlyCompletedEvents: metrics.monthlyCompletedEvents,
     statusDistribution: metrics.statusDistribution,
     recentBookings: metrics.recentBookings,
-    transactions: metrics.transactionSummary,
     revenueComparison: metrics.revenue.comparison,
     trends: metrics.trends,
     sparklines: metrics.sparklines,

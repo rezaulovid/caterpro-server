@@ -1393,6 +1393,18 @@ describe("payments, server-side verification and analytics", () => {
       count: 1,
       amount: 40_000,
     });
+    expect(
+      managerOverview.body.data.availablePackages +
+        managerOverview.body.data.unavailablePackages
+    ).toBe(2);
+    expect(managerOverview.body.data.rejectedBookings).toBe(1);
+    expect(managerOverview.body.data.transactions).toMatchObject({
+      successful: { count: 2, amount: 168_000 },
+      pending: { count: 0 },
+      failed: { count: 1 },
+      refunded: { count: 0 },
+    });
+    expect(managerOverview.body.data.popularPackages.length).toBeGreaterThan(0);
     expect(managerOverview.body.data.monthlyRevenue).toHaveLength(12);
 
     const managerDistribution = await request(app)
@@ -1484,14 +1496,38 @@ describe("manager dashboard workspace APIs", () => {
       successfulTransactions: 2,
     });
     expect(data.awaitingPayment).toEqual({ count: 1, amount: 40_000 });
+    expect(data.availablePackages + data.unavailablePackages).toBe(2);
+    expect(data.rejectedBookings).toBe(1);
+    expect(data.popularPackages.length).toBeGreaterThan(0);
     expect(data.transactions).toMatchObject({
       totalTransactions: 3,
       revenueReceived: 168_000,
       successfulTransactions: 2,
       successful: { count: 2, amount: 168_000 },
+      pending: { count: 0 },
       failed: { count: 1 },
+      refunded: { count: 0 },
       awaitingPayment: { count: 1, amount: 40_000 },
     });
+
+    const inRange = new URLSearchParams({
+      dateFrom: "2000-01-01T00:00:00.000Z",
+      dateTo: "2999-12-31T23:59:59.999Z",
+    });
+    const managerPaymentsInRange = await request(app)
+      .get(`/api/payments?${inRange.toString()}`)
+      .set(auth(tokens[MANAGER_1] as string));
+    expect(managerPaymentsInRange.status).toBe(200);
+    expect(managerPaymentsInRange.body.pagination.total).toBe(3);
+
+    const outOfRange = new URLSearchParams({
+      dateFrom: "2999-01-01T00:00:00.000Z",
+    });
+    const managerPaymentsOutOfRange = await request(app)
+      .get(`/api/payments?${outOfRange.toString()}`)
+      .set(auth(tokens[MANAGER_1] as string));
+    expect(managerPaymentsOutOfRange.status).toBe(200);
+    expect(managerPaymentsOutOfRange.body.pagination.total).toBe(0);
     expect(data.revenueComparison).toHaveLength(6);
     expect(data.monthlyBookings).toHaveLength(6);
     expect(data.monthlyCompletedEvents).toHaveLength(6);
