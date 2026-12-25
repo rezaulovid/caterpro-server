@@ -8,6 +8,8 @@ import { ApiError } from "./lib/http.js";
 import { errorHandler, notFoundHandler } from "./middleware/error.js";
 import { apiRouter } from "./routes/index.js";
 
+type HelmetMiddlewareFactory = () => express.RequestHandler;
+
 /** Builds the Express application (kept separate for testability). */
 export function createApp(): express.Express {
   const app = express();
@@ -18,7 +20,17 @@ export function createApp(): express.Express {
     app.set("trust proxy", 1);
   }
 
-  app.use(helmet());
+  // helmet@8 bundles its own types; the defensive resolution guards the
+  // NodeNext/CJS-interop edge case seen on clean Vercel installs
+  // (TS2349: typeof import("helmet") has no call signatures).
+  const helmetModule = helmet as unknown as
+    | HelmetMiddlewareFactory
+    | { default?: HelmetMiddlewareFactory };
+  const helmetMiddleware: HelmetMiddlewareFactory =
+    typeof helmetModule === "function"
+      ? helmetModule
+      : (helmetModule.default as HelmetMiddlewareFactory);
+  app.use(helmetMiddleware());
 
   const corsMiddleware = cors({
     origin(origin, callback) {

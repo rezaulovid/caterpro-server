@@ -1,8 +1,17 @@
-import { createApp } from "./app.js";
+﻿import { createApp } from "./app.js";
 import { env } from "./config/env.js";
 import { ensureIndexes } from "./db/indexes.js";
 import { closeDatabase, connectToDatabase } from "./db/mongo.js";
+import { fileURLToPath } from "node:url";
 
+/**
+ * TypeScript dev/startup entry point.
+ *
+ * Root-level index.js is the canonical production entry point (loads compiled dist).
+ * This module is kept for the TypeScript dev workflow (tsx/nodemon) and so that
+ * dist/index.js remains a usable compiled entry. It only listens when executed
+ * directly.
+ */
 async function main(): Promise<void> {
   try {
     await connectToDatabase();
@@ -52,7 +61,15 @@ async function main(): Promise<void> {
   process.on("SIGTERM", () => shutdown("SIGTERM"));
 }
 
-main().catch((error) => {
-  console.error("[api] Failed to start:", error);
-  process.exit(1);
-});
+const isDirectRun =
+  process.argv[1] &&
+  fileURLToPath(import.meta.url) === process.argv[1];
+
+if (isDirectRun) {
+  main().catch((error) => {
+    console.error("[api] Failed to start:", error);
+    process.exit(1);
+  });
+}
+
+export { main };

@@ -121,3 +121,4 @@ export async function ensureIndexes(): Promise<void> {
 
   console.info("[db] Indexes ensured");
 }
+

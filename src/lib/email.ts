@@ -1,9 +1,8 @@
-import nodemailer from "nodemailer";
+﻿import nodemailer from "nodemailer";
 import { ObjectId } from "mongodb";
 
 import { env } from "../config/env.js";
 import { emailDeliveries, users } from "../db/collections.js";
-import type { UserDocument } from "../types/models.js";
 
 export type TransactionalEmailType =
   | "booking_submitted"
@@ -216,3 +215,4 @@ export async function sendTransactionalEmail(
     console.error("[email] Unexpected error while processing email:", error);
   }
 }
+
