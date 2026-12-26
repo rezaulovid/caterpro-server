@@ -1,75 +1,48 @@
-﻿import { createApp } from "./app.js";
-import { env } from "./config/env.js";
-import { ensureIndexes } from "./db/indexes.js";
-import { closeDatabase, connectToDatabase } from "./db/mongo.js";
-import { fileURLToPath } from "node:url";
+﻿
+import "dotenv/config";
 
-/**
- * TypeScript dev/startup entry point.
- *
- * Root-level index.js is the canonical production entry point (loads compiled dist).
- * This module is kept for the TypeScript dev workflow (tsx/nodemon) and so that
- * dist/index.js remains a usable compiled entry. It only listens when executed
- * directly.
- */
-async function main(): Promise<void> {
-  try {
-    await connectToDatabase();
-  } catch (error) {
-    console.error("[db] MongoDB connection failed:", error);
-    throw error;
-  }
-  await ensureIndexes();
+import type { VercelRequest, VercelResponse } from "@vercel/node";
+import { createApp } from "../src/app.js";
+import { ensureIndexes } from "../src/db/indexes.js";
+import { connectToDatabase } from "../src/db/mongo.js";
 
-  const app = createApp();
+const app = createApp();
 
-  const server = app.listen(env.port, () => {
-    console.info(`CaterPro backend server running on port ${env.port}`);
-    console.info(
-      `[api] CaterPro API listening on http://localhost:${env.port} (${env.nodeEnv})`
-    );
-    console.info(
-      `[api] Features: payments=${env.payment.configured ? "enabled" : "disabled"}, assistant=${env.gemini.configured ? "enabled" : "disabled"}`
-    );
-  });
+let dbInitPromise: Promise<void> | null = null;
 
-  let shuttingDown = false;
-
-  const shutdown = (signal: string) => {
-    if (shuttingDown) return;
-    shuttingDown = true;
-
-    console.info(`[api] ${signal} received, shutting down...`);
-
-    const forceExit = setTimeout(() => {
-      console.error("[api] Shutdown timed out; forcing exit.");
-      process.exit(1);
-    }, 10_000);
-    forceExit.unref();
-
-    server.close(() => {
-      void closeDatabase()
-        .catch((error) => console.error("[api] Error closing MongoDB:", error))
-        .finally(() => {
-          clearTimeout(forceExit);
-          process.exit(0);
-        });
+async function initDatabase(): Promise<void> {
+  if (!dbInitPromise) {
+    dbInitPromise = (async () => {
+      await connectToDatabase();
+      await ensureIndexes();
+      console.info("[db] MongoDB connection ready.");
+    })().catch((error) => {
+      dbInitPromise = null;
+      throw error;
     });
-  };
+  }
 
-  process.on("SIGINT", () => shutdown("SIGINT"));
-  process.on("SIGTERM", () => shutdown("SIGTERM"));
+  return dbInitPromise;
 }
 
-const isDirectRun =
-  process.argv[1] &&
-  fileURLToPath(import.meta.url) === process.argv[1];
+export default async function handler(
+  req: VercelRequest,
+  res: VercelResponse
+): Promise<void> {
+  try {
+    await initDatabase();
+    app(req, res);
+  } catch (error) {
+    console.error("[api] Initialization failed:", error);
 
-if (isDirectRun) {
-  main().catch((error) => {
-    console.error("[api] Failed to start:", error);
-    process.exit(1);
-  });
+    if (!res.headersSent) {
+      res.status(503).json({
+        success: false,
+        error: {
+          message: "Backend service is temporarily unavailable.",
+          code: "SERVICE_UNAVAILABLE"
+        }
+      });
+    }
+  }
 }
-
-export { main };
